@@ -6,6 +6,7 @@ pub mod files;
 mod prompt;
 mod repl;
 mod shell;
+mod utils;
 
 const USAGE: &str = "usage: krsh [-c command [name [args…]]] [script [args…]]";
 
@@ -99,6 +100,7 @@ fn main() {
 	});
 
 	rt.block_on(files::config::source_startup_files(&mut shell, interactive));
+	utils::sync(&mut shell);
 
 	let status = match mode {
 		Mode::Interactive => repl::run(&rt, &mut shell, &new_session_id()),

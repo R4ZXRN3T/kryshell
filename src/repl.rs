@@ -26,6 +26,7 @@ pub fn run(rt: &Runtime, shell: &mut Shell, session_id: &str) -> u8 {
 	let mut last_duration: Option<Duration> = None;
 
 	loop {
+		crate::utils::sync(shell);
 		let _ = shell.check_for_completed_jobs();
 		if let Some(exit) = rt.block_on(run_prompt_command(shell)) {
 			return exit;
