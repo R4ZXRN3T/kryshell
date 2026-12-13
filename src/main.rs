@@ -126,7 +126,8 @@ fn main() {
 			}
 			let params = shell.default_exec_params();
 			let source_info = brush_core::SourceInfo::from("stdin");
-			let result = rt.block_on(shell.run_string(input, &source_info, &params));
+			let result =
+				rt.block_on(shell.run_string(files::config::normalize_line_endings(&input), &source_info, &params));
 			report(&shell, result)
 		}
 	};
