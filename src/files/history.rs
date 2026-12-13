@@ -223,7 +223,10 @@ fn parse_ts(line: &str) -> Option<i64> {
 /// (`HISTTIMEFORMAT`), where everything up to the next timestamp is one
 /// (possibly multi-line) command.
 fn parse_bash(text: &str) -> Vec<HistoryEntry> {
-	let entry = |cmd: String, ts: i64| HistoryEntry { ts, ..HistoryEntry::new(cmd) };
+	let entry = |cmd: String, ts: i64| HistoryEntry {
+		ts,
+		..HistoryEntry::new(cmd)
+	};
 
 	if !text.lines().any(|l| parse_ts(l).is_some()) {
 		return text
@@ -295,11 +298,19 @@ mod tests {
 	fn existing_bash_file_stays_bash() {
 		let path = tmp("bash");
 		fs::create_dir_all(path.parent().unwrap()).unwrap();
-		fs::write(&path, "#1702470000\nls -la\n#1702470005\nfor i in 1 2; do\n  echo $i\ndone\n").unwrap();
+		fs::write(
+			&path,
+			"#1702470000\nls -la\n#1702470005\nfor i in 1 2; do\n  echo $i\ndone\n",
+		)
+		.unwrap();
 
 		let h = History::open(&path, Format::Jsonl).unwrap();
 		assert_eq!(h.format(), Format::Bash);
-		h.append(&HistoryEntry { ts: 1_702_470_010_000, ..HistoryEntry::new("pwd") }).unwrap();
+		h.append(&HistoryEntry {
+			ts: 1_702_470_010_000,
+			..HistoryEntry::new("pwd")
+		})
+		.unwrap();
 
 		let all = h.load().unwrap();
 		assert_eq!(all.len(), 3);

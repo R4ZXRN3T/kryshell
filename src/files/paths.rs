@@ -9,7 +9,7 @@
 //! `XDG_*_HOME` is honored on every platform, `KRYSHELL_CONFIG` and
 //! `KRYSHELL_HISTFILE` override everything.
 
-use etcetera::{choose_base_strategy, BaseStrategy};
+use etcetera::{BaseStrategy, choose_base_strategy};
 use std::{
 	env, fs, io,
 	path::{Path, PathBuf},
@@ -53,8 +53,8 @@ pub fn state_dir() -> Option<PathBuf> {
 		return Some(p.join(APP_DIR));
 	}
 	if cfg!(windows) {
-		let local = env_path("LOCALAPPDATA")
-			.or_else(|| etcetera::home_dir().ok().map(|h| h.join("AppData").join("Local")))?;
+		let local =
+			env_path("LOCALAPPDATA").or_else(|| etcetera::home_dir().ok().map(|h| h.join("AppData").join("Local")))?;
 		return Some(local.join(APP_DIR));
 	}
 	choose_base_strategy().ok()?.state_dir().map(|p| p.join(APP_DIR))
