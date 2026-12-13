@@ -37,14 +37,19 @@ impl Environment {
 		self.vars.insert(kind, value.into());
 	}
 
-	pub fn get(&self, kind: EnvironmentVariableKind) -> Option<&str> {
-		self.vars.get(&kind).map(|s| s.as_str())
+	pub fn get(&self, kind: EnvironmentVariableKind) -> Option<&String> {
+		self.vars.get(&kind)
 	}
 
 	pub fn set(&mut self, kind: EnvironmentVariableKind, value: impl Into<String>) {
 		self.vars.insert(kind, value.into());
 		match kind {
-			EnvironmentVariableKind::Username => unsafe {env::set_var(USER_VARIABLE, self.get(EnvironmentVariableKind::Username).unwrap_or(""));}
+			EnvironmentVariableKind::Username => unsafe {
+				env::set_var(
+					USER_VARIABLE,
+					self.get(EnvironmentVariableKind::Username).unwrap_or(&"".to_string()),
+				);
+			},
 			EnvironmentVariableKind::HomeDirectory => {}
 			EnvironmentVariableKind::Path => {}
 			EnvironmentVariableKind::WorkingDirectory => {}
@@ -70,6 +75,9 @@ impl Environment {
 			EnvironmentVariableKind::WorkingDirectory,
 			env::current_dir()?.to_string_lossy().to_string(),
 		);
+		if let Ok(prompt) = env::var("KRYSHELL_PROMPT") {
+			self.add(EnvironmentVariableKind::Prompt, prompt);
+		}
 		Ok(())
 	}
 }
