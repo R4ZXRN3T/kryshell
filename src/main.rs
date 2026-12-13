@@ -1,69 +1,139 @@
-use crate::environment::EnvironmentVariableKind;
-use crate::files::history;
-use crate::files::history::Format::Jsonl;
-use crate::prompt::{PromptContext, get_prompt};
-use std::io::Write;
-use std::time::Duration;
+use brush_builtins::ShellBuilderExt as _;
+use std::io::{IsTerminal, Read};
+use std::path::PathBuf;
 
-pub mod builtins;
-mod command;
-pub mod environment;
 pub mod files;
-pub mod path;
 mod prompt;
-pub mod shell_error;
+mod repl;
+mod shell;
+
+const USAGE: &str = "usage: krsh [-c command [name [args…]]] [script [args…]]";
 
 pub fn new_session_id() -> String {
 	uuid::Uuid::now_v7().simple().to_string()
 }
 
-fn main() {
-	let mut env = environment::init().unwrap();
+/// What this invocation should do.
+enum Mode {
+	Interactive,
+	/// `krsh -c 'cmd' [$0 [args…]]`
+	Command {
+		command: String,
+		args: Vec<String>,
+	},
+	/// `krsh script.sh [args…]`
+	Script {
+		path: PathBuf,
+		args: Vec<String>,
+	},
+	/// Commands piped into stdin.
+	Stdin,
+}
 
-	let sid = new_session_id();
-
-	let original_env = environment::init().unwrap();
-	let result = files::config::run_config(&mut env);
-	if result.is_err() {
-		env = original_env;
-	}
-
-	let history = history::History::open(files::paths::default_history_file().unwrap(), Jsonl).unwrap();
-
-	ctrlc::set_handler(|| {}).expect("Error setting Ctrl-C handler");
-
-	let mut last_duration: Option<Duration> = None;
-
-	loop {
-		let prompt = get_prompt(&PromptContext {
-			env: &env,
-			session_id: &sid,
-			last_duration,
-		});
-		let args = command::get_input(prompt);
-		let mut history_entry = history::HistoryEntry::new(args.join(" "));
-		match command::run_command(&mut env, args) {
-			Ok(status) => {
-				env.set(EnvironmentVariableKind::LastExitStatus, status.to_string());
-			}
-			Err(error) => {
-				eprintln!("{error}");
-				env.set(EnvironmentVariableKind::LastExitStatus, "1");
-			}
+fn parse_args() -> Result<Mode, String> {
+	let mut args = std::env::args().skip(1);
+	match args.next().as_deref() {
+		None if std::io::stdin().is_terminal() => Ok(Mode::Interactive),
+		None => Ok(Mode::Stdin),
+		Some("-c") => {
+			let command = args.next().ok_or("-c: option requires an argument")?;
+			Ok(Mode::Command {
+				command,
+				args: args.collect(),
+			})
 		}
-		history_entry.cwd = env.get(EnvironmentVariableKind::WorkingDirectory).cloned();
-		history_entry.exit = Some(
-			env.get(EnvironmentVariableKind::LastExitStatus)
-				.cloned()
-				.unwrap()
-				.parse()
-				.unwrap(),
-		);
-		history_entry.dur = Some((history::now_ms() - history_entry.ts) as u64);
-		last_duration = history_entry.dur.map(Duration::from_millis);
-		history_entry.host = Some(gethostname::gethostname().to_string_lossy().to_string());
-		history_entry.sid = Some(sid.clone());
-		history.append(&history_entry);
-		std::io::stdout().flush().unwrap();
+		Some("-h" | "--help") => {
+			println!("{USAGE}");
+			std::process::exit(0);
+		}
+		Some("--version") => {
+			println!("kryshell {}", env!("CARGO_PKG_VERSION"));
+			std::process::exit(0);
+		}
+		Some(flag) if flag.starts_with('-') && flag != "-" => Err(format!("{flag}: invalid option\n{USAGE}")),
+		Some(path) => Ok(Mode::Script {
+			path: PathBuf::from(path),
+			args: args.collect(),
+		}),
+	}
+}
+
+async fn build_shell(interactive: bool, shell_args: Option<Vec<String>>) -> Result<shell::Shell, brush_core::Error> {
+	brush_core::Shell::builder_with_extensions::<shell::Extensions>()
+		.interactive(interactive)
+		// kryshell sources its own startup files (env.krsh, conf.d, config.krsh, ~/.krshrc).
+		.profile(brush_core::ProfileLoadBehavior::Skip)
+		.rc(brush_core::RcLoadBehavior::Skip)
+		.shell_name("krsh".to_owned())
+		.maybe_shell_args(shell_args)
+		.shell_product_display_str(format!("kryshell {}", env!("CARGO_PKG_VERSION")))
+		.default_builtins(brush_builtins::BuiltinSet::BashMode)
+		.build()
+		.await
+}
+
+fn main() {
+	// Ctrl-C goes to every process on the console; the shell itself must survive it.
+	#[cfg(windows)]
+	let _ = ctrlc::set_handler(|| {});
+
+	let mode = parse_args().unwrap_or_else(|err| {
+		eprintln!("krsh: {err}");
+		std::process::exit(2);
+	});
+	let interactive = matches!(mode, Mode::Interactive);
+
+	let rt = tokio::runtime::Builder::new_multi_thread()
+		.enable_all()
+		.build()
+		.expect("failed to start the async runtime");
+
+	let shell_args = match &mode {
+		Mode::Command { args, .. } if !args.is_empty() => Some(args.clone()),
+		Mode::Script { args, .. } => Some(args.clone()),
+		_ => None,
+	};
+	let mut shell = rt.block_on(build_shell(interactive, shell_args)).unwrap_or_else(|err| {
+		eprintln!("krsh: cannot create shell: {err}");
+		std::process::exit(1);
+	});
+
+	rt.block_on(files::config::source_startup_files(&mut shell, interactive));
+
+	let status = match mode {
+		Mode::Interactive => repl::run(&rt, &mut shell, &new_session_id()),
+		Mode::Command { command, .. } => {
+			let result = rt.block_on(shell.run_dash_c_command(command));
+			report(&shell, result)
+		}
+		Mode::Script { path, args } => {
+			let result = rt.block_on(shell.run_script(&path, args.into_iter()));
+			report(&shell, result)
+		}
+		Mode::Stdin => {
+			let mut input = String::new();
+			if let Err(err) = std::io::stdin().read_to_string(&mut input) {
+				eprintln!("krsh: cannot read stdin: {err}");
+				std::process::exit(1);
+			}
+			let params = shell.default_exec_params();
+			let source_info = brush_core::SourceInfo::from("stdin");
+			let result = rt.block_on(shell.run_string(input, &source_info, &params));
+			report(&shell, result)
+		}
+	};
+
+	std::process::exit(i32::from(status));
+}
+
+/// Prints a top-level error and turns the outcome into an exit status.
+fn report(shell: &shell::Shell, result: Result<brush_core::ExecutionResult, brush_core::Error>) -> u8 {
+	match result {
+		Ok(_) => shell.last_exit_status(),
+		Err(err) => {
+			let mut stderr = shell.stderr();
+			let _ = shell.display_error(&mut stderr, &err);
+			1
+		}
 	}
 }
