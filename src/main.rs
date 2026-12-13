@@ -3,6 +3,7 @@ use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
 mod builtins;
+mod completion;
 pub mod files;
 mod prompt;
 mod repl;
@@ -108,7 +109,7 @@ fn main() {
 	utils::sync(&mut shell);
 
 	let status = match mode {
-		Mode::Interactive => repl::run(&rt, &mut shell, &new_session_id()),
+		Mode::Interactive => repl::run(&rt, shell, &new_session_id()),
 		Mode::Command { command, .. } => {
 			let result = rt.block_on(shell.run_dash_c_command(command));
 			report(&shell, result)

@@ -1091,6 +1091,7 @@ dependencies = [
  "ctrlc",
  "etcetera",
  "gethostname",
+ "nu-ansi-term",
  "reedline",
  "serde",
  "serde_json",

@@ -1,38 +1,62 @@
 //! The interactive loop: reedline for editing, brush for running.
 
+use crate::completion::completer::{SharedShell, ShellCompleter};
+use crate::completion::hinter::KrshHinter;
+use crate::completion::{SharedSuggestState, SuggestState};
 use crate::files::history::{Format, History, HistoryEntry};
 use crate::prompt::{KrshPrompt, PromptContext};
 use crate::shell::Shell;
 use brush_parser::{ParseError, ParserOptions};
-use reedline::{FileBackedHistory, HistoryItem, Reedline, Signal, ValidationResult, Validator};
+use reedline::{
+	ColumnarMenu, EditCommand, Emacs, FileBackedHistory, HistoryItem, InputMode, KeyCode, KeyModifiers, Keybindings,
+	MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, ValidationResult, Validator, default_emacs_keybindings,
+};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 
 /// How many past commands are offered for up-arrow / Ctrl-R.
 const EDITOR_HISTORY_SIZE: usize = 10_000;
 
+/// Name of the Tab completion menu.
+const COMPLETION_MENU: &str = "completion_menu";
+
 /// Exit status bash reports for an interrupted prompt.
 const INTERRUPTED: u8 = 130;
 
-pub fn run(rt: &Runtime, shell: &mut Shell, session_id: &str) -> u8 {
+pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 	let history = crate::files::paths::default_history_file().and_then(|p| History::open(p, Format::Jsonl).ok());
-	let mut editor = Reedline::create()
-		.with_validator(Box::new(BashValidator {
-			options: shell.parser_options(),
-		}))
-		.with_history(Box::new(editor_history(history.as_ref())));
+	let past = history.as_ref().and_then(|h| h.load().ok()).unwrap_or_default();
+
+	let suggest_state: SharedSuggestState =
+		Arc::new(std::sync::Mutex::new(SuggestState::new(etcetera::home_dir().ok())));
+	if let Ok(mut state) = suggest_state.lock() {
+		for entry in &past {
+			state.push(entry.cmd.clone(), entry.cwd.clone(), entry.exit);
+		}
+	}
+
+	let parser_options = shell.parser_options();
+	// Shared with the Tab completer, which runs while reedline reads input.
+	let shell: SharedShell = Arc::new(tokio::sync::Mutex::new(shell));
+	let mut editor = build_editor(rt, &shell, &suggest_state, parser_options, &past);
+	drop(past);
 
 	let host = gethostname::gethostname().to_string_lossy().into_owned();
 	let mut last_duration: Option<Duration> = None;
 
 	loop {
-		crate::utils::sync(shell);
-		let _ = shell.check_for_completed_jobs();
-		if let Some(exit) = rt.block_on(run_prompt_command(shell)) {
-			return exit;
-		}
-
 		let prompt = {
+			let mut shell = shell.blocking_lock();
+			crate::utils::sync(&mut shell);
+			let _ = shell.check_for_completed_jobs();
+			if let Some(exit) = rt.block_on(run_prompt_command(&mut shell)) {
+				return exit;
+			}
+			if let Ok(mut state) = suggest_state.lock() {
+				state.cwd = shell.working_dir().to_path_buf();
+			}
+
 			let style = shell.env_str("KRYSHELL_PROMPT").map(|s| s.into_owned());
 			let username = shell
 				.env_str(if cfg!(windows) { "USERNAME" } else { "USER" })
@@ -51,10 +75,10 @@ pub fn run(rt: &Runtime, shell: &mut Shell, session_id: &str) -> u8 {
 		let line = match editor.read_line(&prompt) {
 			Ok(Signal::Success(line)) => line,
 			Ok(Signal::CtrlC(_)) => {
-				shell.set_last_exit_status(INTERRUPTED);
+				shell.blocking_lock().set_last_exit_status(INTERRUPTED);
 				continue;
 			}
-			Ok(Signal::CtrlD) => return shell.last_exit_status(),
+			Ok(Signal::CtrlD) => return shell.blocking_lock().last_exit_status(),
 			Ok(_) => continue,
 			Err(err) => {
 				eprintln!("kryshell: cannot read input: {err}");
@@ -65,7 +89,10 @@ pub fn run(rt: &Runtime, shell: &mut Shell, session_id: &str) -> u8 {
 			continue;
 		}
 
+		let mut shell = shell.blocking_lock();
 		let mut entry = HistoryEntry::new(line.clone());
+		// The directory the command was typed in (what suggestions rank by).
+		entry.cwd = Some(shell.working_dir().to_string_lossy().into_owned());
 		let started = Instant::now();
 		let line_count = line.lines().count().max(1);
 
@@ -85,12 +112,14 @@ pub fn run(rt: &Runtime, shell: &mut Shell, session_id: &str) -> u8 {
 
 		let elapsed = started.elapsed();
 		last_duration = Some(elapsed);
+		entry.dur = Some(elapsed.as_millis() as u64);
+		entry.exit = Some(i32::from(shell.last_exit_status()));
+		entry.host = Some(host.clone());
+		entry.sid = Some(session_id.to_owned());
+		if let Ok(mut state) = suggest_state.lock() {
+			state.push(entry.cmd.clone(), entry.cwd.clone(), entry.exit);
+		}
 		if let Some(history) = &history {
-			entry.dur = Some(elapsed.as_millis() as u64);
-			entry.exit = Some(i32::from(shell.last_exit_status()));
-			entry.cwd = Some(shell.working_dir().to_string_lossy().into_owned());
-			entry.host = Some(host.clone());
-			entry.sid = Some(session_id.to_owned());
 			let _ = history.append(&entry);
 		}
 
@@ -100,15 +129,60 @@ pub fn run(rt: &Runtime, shell: &mut Shell, session_id: &str) -> u8 {
 	}
 }
 
-/// Seeds reedline's in-memory history from the kryshell history file. kryshell
-/// keeps writing the file itself, since it stores more than reedline knows about.
-fn editor_history(history: Option<&History>) -> FileBackedHistory {
+fn build_editor(
+	rt: &Runtime,
+	shell: &SharedShell,
+	suggest_state: &SharedSuggestState,
+	parser_options: ParserOptions,
+	past: &[HistoryEntry],
+) -> Reedline {
+	let menu = ColumnarMenu::default()
+		.with_name(COMPLETION_MENU)
+		.with_marker("")
+		.with_columns(10)
+		// Completion sees the whole line, like readline: words after the cursor
+		// stay visible to completion functions.
+		.with_input_mode(InputMode::FullBuffer);
+
+	Reedline::create()
+		.with_validator(Box::new(BashValidator {
+			options: parser_options,
+		}))
+		.with_history(Box::new(editor_history(past)))
+		.with_hinter(Box::new(KrshHinter::new(suggest_state.clone())))
+		.with_completer(Box::new(ShellCompleter::new(shell.clone(), rt.handle().clone())))
+		.with_quick_completions(true)
+		.with_partial_completions(true)
+		.with_menu(ReedlineMenu::EngineCompleter(Box::new(menu)))
+		.with_edit_mode(Box::new(Emacs::new(keybindings())))
+		.use_bracketed_paste(true)
+}
+
+/// reedline's emacs bindings (→ / End / Ctrl-E accept a suggestion, Ctrl-→ one
+/// word of it), plus Tab / Shift-Tab for the completion menu.
+fn keybindings() -> Keybindings {
+	let mut keys = default_emacs_keybindings();
+	keys.add_binding(
+		KeyModifiers::NONE,
+		KeyCode::Tab,
+		ReedlineEvent::UntilFound(vec![
+			ReedlineEvent::Menu(COMPLETION_MENU.to_owned()),
+			ReedlineEvent::MenuNext,
+			ReedlineEvent::Edit(vec![EditCommand::Complete]),
+		]),
+	);
+	keys.add_binding(KeyModifiers::SHIFT, KeyCode::BackTab, ReedlineEvent::MenuPrevious);
+	keys
+}
+
+/// Seeds reedline's in-memory history (up-arrow, Ctrl-R) from the kryshell history
+/// file. kryshell keeps writing the file itself, since it stores more than reedline.
+fn editor_history(past: &[HistoryEntry]) -> FileBackedHistory {
 	let mut editor_history =
 		FileBackedHistory::new(EDITOR_HISTORY_SIZE).expect("history capacity is a valid, nonzero constant");
-	let entries = history.and_then(|h| h.load().ok()).unwrap_or_default();
-	let skip = entries.len().saturating_sub(EDITOR_HISTORY_SIZE);
-	for entry in entries.into_iter().skip(skip) {
-		let _ = reedline::History::save(&mut editor_history, HistoryItem::from_command_line(entry.cmd));
+	let skip = past.len().saturating_sub(EDITOR_HISTORY_SIZE);
+	for entry in &past[skip..] {
+		let _ = reedline::History::save(&mut editor_history, HistoryItem::from_command_line(entry.cmd.clone()));
 	}
 	editor_history
 }
