@@ -1,0 +1,37 @@
+[package]
+name = "kryshell"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "krsh"
+path = "src/main.rs"
+
+[dependencies]
+gethostname = "1.1.0"
+ctrlc = "3.5.2"
+brush-parser = "0.5.0"
+etcetera = "0.11.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+debug = 0
+incremental = false
+strip = true
+debug-assertions = false
+overflow-checks = false
+panic = "abort"
+rpath = false
+
+[profile.dev]
+opt-level = 0
+lto = "off"
+incremental = true
+debug = 2
+strip = false
+debug-assertions = true
+overflow-checks = true
+panic = "unwind"
+rpath = true
