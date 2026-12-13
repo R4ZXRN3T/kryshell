@@ -2,6 +2,7 @@ use brush_builtins::ShellBuilderExt as _;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
+mod builtins;
 pub mod files;
 mod prompt;
 mod repl;
@@ -69,6 +70,10 @@ async fn build_shell(interactive: bool, shell_args: Option<Vec<String>>) -> Resu
 		.maybe_shell_args(shell_args)
 		.shell_product_display_str(format!("kryshell {}", env!("CARGO_PKG_VERSION")))
 		.default_builtins(brush_builtins::BuiltinSet::BashMode)
+		.builtin(
+			"clear",
+			brush_core::builtins::Registration::of::<builtins::clear::Clear>(),
+		)
 		.build()
 		.await
 }
