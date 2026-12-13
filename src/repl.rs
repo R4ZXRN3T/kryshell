@@ -144,7 +144,7 @@ fn build_editor(
 		// stay visible to completion functions.
 		.with_input_mode(InputMode::FullBuffer);
 
-	Reedline::create()
+	let editor = Reedline::create()
 		.with_validator(Box::new(BashValidator {
 			options: parser_options,
 		}))
@@ -155,7 +155,15 @@ fn build_editor(
 		.with_partial_completions(true)
 		.with_menu(ReedlineMenu::EngineCompleter(Box::new(menu)))
 		.with_edit_mode(Box::new(Emacs::new(keybindings())))
-		.use_bracketed_paste(true)
+		.use_bracketed_paste(true);
+	// crossterm has no bracketed paste on Windows, so a paste arrives as key
+	// presses; tell it from typing by timing instead. Elsewhere bracketed paste
+	// works (and the timing fallback can stall large pastes, see reedline docs).
+	if cfg!(windows) {
+		editor.with_paste_burst(Arc::new(crate::paste::PasteDetector::default()))
+	} else {
+		editor
+	}
 }
 
 /// reedline's emacs bindings (→ / End / Ctrl-E accept a suggestion, Ctrl-→ one

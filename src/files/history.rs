@@ -94,10 +94,7 @@ impl History {
 		Ok(Self { path, format })
 	}
 
-	pub fn path(&self) -> &Path {
-		&self.path
-	}
-
+	#[cfg(test)]
 	pub fn format(&self) -> Format {
 		self.format
 	}
@@ -142,6 +139,7 @@ impl History {
 	}
 
 	/// Keep only the newest `max` entries (`HISTFILESIZE`). Rewrites via temp file + rename.
+	#[cfg_attr(not(test), expect(dead_code, reason = "HISTFILESIZE is not wired up yet"))]
 	pub fn truncate(&self, max: usize) -> io::Result<()> {
 		ensure_parent_dir(&self.path)?;
 		let _lock = self.lock()?;

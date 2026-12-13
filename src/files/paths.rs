@@ -38,6 +38,7 @@ pub fn config_dir() -> Option<PathBuf> {
 }
 
 /// Persistent data: plugins, generated completions, …
+#[expect(dead_code, reason = "nothing stores data files yet")]
 pub fn data_dir() -> Option<PathBuf> {
 	if let Some(p) = env_path("XDG_DATA_HOME") {
 		return Some(p.join(APP_DIR));

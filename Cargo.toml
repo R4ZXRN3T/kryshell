@@ -21,6 +21,7 @@ reedline = "0.53.0"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal"] }
 ctrlc = "3.5.4"
 nu-ansi-term = "0.50.3"
+unicode-width = "0.2"
 
 [profile.release]
 opt-level = "s"

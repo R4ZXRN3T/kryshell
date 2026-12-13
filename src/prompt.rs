@@ -1,8 +1,8 @@
 use reedline::{Color, PromptEditMode, PromptHistorySearch, PromptHistorySearchStatus};
 use std::borrow::Cow;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
 use std::time::Duration;
+use unicode_width::UnicodeWidthStr;
 
 /// Everything the prompt needs, snapshotted from the shell before each read.
 pub struct PromptContext<'a> {
@@ -23,22 +23,56 @@ pub struct KrshPrompt {
 
 impl KrshPrompt {
 	pub fn new(ctx: &PromptContext) -> Self {
-		if ctx.style == Some("starship")
-			&& let Some(left) = starship(ctx, false)
-		{
-			// The continuation prompt doesn't depend on shell state, so starship is
-			// asked only once per session instead of on every prompt.
-			static CONTINUATION: OnceLock<String> = OnceLock::new();
-			let continuation = CONTINUATION
-				.get_or_init(|| starship(ctx, true).unwrap_or_else(|| "> ".to_owned()))
-				.clone();
-			return Self { left, continuation };
-		}
-		Self {
-			left: default_prompt(ctx),
-			continuation: "> ".to_owned(),
+		let left = (ctx.style == Some("starship"))
+			.then(|| starship(ctx))
+			.flatten()
+			.unwrap_or_else(|| default_prompt(ctx));
+		// Like fish: continuation lines are indented to line up with the first.
+		let continuation = " ".repeat(last_line_width(&left));
+		Self { left, continuation }
+	}
+}
+
+/// Display width of the line the cursor starts on, ignoring escape sequences.
+fn last_line_width(prompt: &str) -> usize {
+	let line = prompt.rsplit('\n').next().unwrap_or_default();
+	UnicodeWidthStr::width(strip_escapes(line).as_str())
+}
+
+/// Drops ANSI escape sequences: CSI (`ESC [ … final`), OSC (`ESC ] … BEL` or
+/// `ESC ] … ESC \`, e.g. hyperlinks) and two-byte `ESC x`. Also drops the
+/// readline/zsh non-printing markers some prompts wrap them in.
+fn strip_escapes(s: &str) -> String {
+	let mut out = String::with_capacity(s.len());
+	let mut chars = s.chars().peekable();
+	while let Some(c) = chars.next() {
+		match c {
+			'\x1b' => match chars.next() {
+				Some('[') => {
+					for c in chars.by_ref() {
+						if ('\x40'..='\x7e').contains(&c) {
+							break;
+						}
+					}
+				}
+				Some(']') => {
+					while let Some(c) = chars.next() {
+						if c == '\x07' {
+							break;
+						}
+						if c == '\x1b' && chars.peek() == Some(&'\\') {
+							chars.next();
+							break;
+						}
+					}
+				}
+				_ => {}
+			},
+			'\x01' | '\x02' | '\r' => {}
+			c => out.push(c),
 		}
 	}
+	out
 }
 
 impl reedline::Prompt for KrshPrompt {
@@ -80,7 +114,7 @@ impl reedline::Prompt for KrshPrompt {
 	}
 }
 
-fn starship(ctx: &PromptContext, continuation: bool) -> Option<String> {
+fn starship(ctx: &PromptContext) -> Option<String> {
 	let mut cmd = Command::new("starship");
 	cmd.arg("prompt")
 		.env("STARSHIP_SHELL", "krsh")
@@ -88,19 +122,15 @@ fn starship(ctx: &PromptContext, continuation: bool) -> Option<String> {
 		.stdin(Stdio::null())
 		.stderr(Stdio::null());
 
-	if continuation {
-		cmd.arg("--continuation");
-	} else {
-		cmd.arg(format!("--status={}", ctx.last_status))
-			.arg("--jobs=0")
-			.arg(format!("--path={}", ctx.cwd));
-		if let Some(d) = ctx.last_duration {
-			cmd.arg(format!("--cmd-duration={}", d.as_millis()));
-		}
-		// starship's stdout is a pipe, so it can't detect the width itself
-		if let Some((terminal_size::Width(w), _)) = terminal_size::terminal_size() {
-			cmd.arg(format!("--terminal-width={w}"));
-		}
+	cmd.arg(format!("--status={}", ctx.last_status))
+		.arg("--jobs=0")
+		.arg(format!("--path={}", ctx.cwd));
+	if let Some(d) = ctx.last_duration {
+		cmd.arg(format!("--cmd-duration={}", d.as_millis()));
+	}
+	// starship's stdout is a pipe, so it can't detect the width itself
+	if let Some((terminal_size::Width(w), _)) = terminal_size::terminal_size() {
+		cmd.arg(format!("--terminal-width={w}"));
 	}
 
 	let output = cmd.output().ok()?; // None if starship isn't installed
@@ -117,4 +147,16 @@ fn default_prompt(ctx: &PromptContext) -> String {
 		gethostname::gethostname().to_string_lossy(),
 		ctx.cwd,
 	)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::last_line_width;
+
+	#[test]
+	fn width_ignores_colors_and_earlier_lines() {
+		assert_eq!(last_line_width("user@host ~ $ "), 14);
+		assert_eq!(last_line_width("\n~/src on main\n\x1b[1;32m❯\x1b[0m "), 2);
+		assert_eq!(last_line_width("\x1b]8;;file:///x\x1b\\x\x1b]8;;\x07> "), 3);
+	}
 }

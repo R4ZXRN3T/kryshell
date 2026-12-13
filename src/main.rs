@@ -5,6 +5,7 @@ use std::path::PathBuf;
 mod builtins;
 mod completion;
 pub mod files;
+mod paste;
 mod prompt;
 mod repl;
 mod shell;
