@@ -1,4 +1,6 @@
-PROGRAM := krsh
+EXECUTABLE_NAME := krsh
+PROGRAM_NAME := kryshell
+
 
 .PHONY: debug release install remove clean
 
@@ -12,38 +14,38 @@ debug:
 	@echo Building in Debug mode...
 	@cargo build
 	@echo Build complete! Copying to project root...
-	@powershell -NoProfile -Command "Copy-Item 'target/debug/$(PROGRAM).exe' './$(PROGRAM).exe' -Force"
+	@powershell -NoProfile -Command "Copy-Item 'target/debug/$(EXECUTABLE_NAME).exe' './$(EXECUTABLE_NAME).exe' -Force"
 	@echo Done!
 
 release:
 	@echo Building in Release mode...
 	@cargo build --release
 	@echo Build complete! Copying to project root...
-	@powershell -NoProfile -Command "Copy-Item 'target/release/$(PROGRAM).exe' './$(PROGRAM).exe' -Force"
+	@powershell -NoProfile -Command "Copy-Item 'target/release/$(EXECUTABLE_NAME).exe' './$(EXECUTABLE_NAME).exe' -Force"
 	@echo Done!
 
 run: debug
-	./$(PROGRAM).exe
+	./$(EXECUTABLE_NAME).exe
 
 install: release
 	@echo Copying exe to Program Files...
-	@powershell -NoProfile -Command "New-Item -ItemType Directory -Force 'C:\Program Files\$(PROGRAM)' | Out-Null; Copy-Item './$(PROGRAM).exe' 'C:\Program Files\$(PROGRAM)\$(PROGRAM).exe' -Force"
+	@powershell -NoProfile -Command "New-Item -ItemType Directory -Force 'C:\Program Files\$(PROGRAM_NAME)' | Out-Null; Copy-Item './$(EXECUTABLE_NAME).exe' 'C:\Program Files\$(PROGRAM_NAME)\$(EXECUTABLE_NAME).exe' -Force"
 	@echo Done! Creating environment variable...
-	@powershell -NoProfile -Command "$$path = [Environment]::GetEnvironmentVariable('Path', 'Machine'); if ($$path -notlike '*C:\Program Files\$(PROGRAM)*') { [Environment]::SetEnvironmentVariable('Path', $$path + ';C:\Program Files\$(PROGRAM)', 'Machine') }"
+	@powershell -NoProfile -Command "$$path = [Environment]::GetEnvironmentVariable('Path', 'Machine'); if ($$path -notlike '*C:\Program Files\$(PROGRAM_NAME)*') { [Environment]::SetEnvironmentVariable('Path', $$path + ';C:\Program Files\$(PROGRAM_NAME)', 'Machine') }"
 	@echo Done!
 
 remove:
 	@echo Removing exe from Program Files...
-	@powershell -NoProfile -Command "Remove-Item -Recurse -Force 'C:\Program Files\$(PROGRAM)' -ErrorAction SilentlyContinue"
+	@powershell -NoProfile -Command "Remove-Item -Recurse -Force 'C:\Program Files\$(PROGRAM_NAME)' -ErrorAction SilentlyContinue"
 	@echo Done! Removing environment variable...
-	@powershell -NoProfile -Command "$$path = [Environment]::GetEnvironmentVariable('Path', 'Machine'); $$entry = 'C:\Program Files\$(PROGRAM)'; $$entries = $$path -split ';' | Where-Object { $$_ -and $$_ -ne $$entry }; [Environment]::SetEnvironmentVariable('Path', ($$entries -join ';'), 'Machine')"
+	@powershell -NoProfile -Command "$$path = [Environment]::GetEnvironmentVariable('Path', 'Machine'); $$entry = 'C:\Program Files\$(PROGRAM_NAME)'; $$entries = $$path -split ';' | Where-Object { $$_ -and $$_ -ne $$entry }; [Environment]::SetEnvironmentVariable('Path', ($$entries -join ';'), 'Machine')"
 	@echo Done!
 
 clean:
 	@echo Cleaning build artifacts...
 	@cargo clean
 	@echo Removing exe from project root...
-	@powershell -NoProfile -Command "Remove-Item -Force './$(PROGRAM).exe' -ErrorAction SilentlyContinue; Remove-Item -Force './$(PROGRAM)' -ErrorAction SilentlyContinue; exit 0"
+	@powershell -NoProfile -Command "Remove-Item -Force './$(EXECUTABLE_NAME).exe' -ErrorAction SilentlyContinue; Remove-Item -Force './$(EXECUTABLE_NAME)' -ErrorAction SilentlyContinue; exit 0"
 	@echo Done!
 
 # --------------------------------------------------
@@ -56,26 +58,26 @@ debug:
 	@echo Building in Debug mode...
 	@cargo build
 	@echo Build complete! Copying to project root...
-	@cp "target/debug/$(PROGRAM)" "./$(PROGRAM)"
+	@cp "target/debug/$(EXECUTABLE_NAME)" "./$(EXECUTABLE_NAME)"
 	@echo Done!
 
 release:
 	@echo Building in Release mode...
 	@cargo build --release
 	@echo Build complete! Copying to project root...
-	@cp "target/release/$(PROGRAM)" "./$(PROGRAM)"
+	@cp "target/release/$(EXECUTABLE_NAME)" "./$(EXECUTABLE_NAME)"
 	@echo Done!
 
 run: debug
-	./$(PROGRAM)
+	./$(EXECUTABLE_NAME)
 
 install: release
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
 		echo Copying binary to /usr/local/bin...; \
-		sudo cp "./$(PROGRAM)" "/usr/local/bin/$(PROGRAM)"; \
+		sudo cp "./$(EXECUTABLE_NAME)" "/usr/local/bin/$(EXECUTABLE_NAME)"; \
 	elif [ "$$(uname -s)" = "Linux" ]; then \
 		echo Copying binary to /usr/bin...; \
-		sudo cp "./$(PROGRAM)" "/usr/bin/$(PROGRAM)"; \
+		sudo cp "./$(EXECUTABLE_NAME)" "/usr/bin/$(EXECUTABLE_NAME)"; \
 	else \
 		echo Unsupported operating system; \
 		exit 1; \
@@ -85,10 +87,10 @@ install: release
 remove:
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
 		echo Removing binary from /usr/local/bin...; \
-		sudo rm -f "/usr/local/bin/$(PROGRAM)"; \
+		sudo rm -f "/usr/local/bin/$(EXECUTABLE_NAME)"; \
 	elif [ "$$(uname -s)" = "Linux" ]; then \
 		echo Removing binary from /usr/bin...; \
-		sudo rm -f "/usr/bin/$(PROGRAM)"; \
+		sudo rm -f "/usr/bin/$(EXECUTABLE_NAME)"; \
 	else \
 		echo Unsupported operating system; \
 		exit 1; \
@@ -99,8 +101,8 @@ clean:
 	@echo Cleaning build artifacts...
 	@cargo clean
 	@echo Removing binary from project root...
-	@rm -f "./$(PROGRAM)"
-	@rm -f "./$(PROGRAM).exe"
+	@rm -f "./$(EXECUTABLE_NAME)"
+	@rm -f "./$(EXECUTABLE_NAME).exe"
 	@echo Done!
 
 endif
