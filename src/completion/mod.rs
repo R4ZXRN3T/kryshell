@@ -30,6 +30,8 @@ pub struct SuggestState {
 	/// The shell's working directory (brush tracks it separately from the process's).
 	pub cwd: PathBuf,
 	pub home: Option<PathBuf>,
+	/// How the suggestion is shown.
+	pub style: nu_ansi_term::Style,
 	/// Oldest first.
 	entries: Vec<SuggestEntry>,
 }

@@ -4,6 +4,7 @@ use crate::completion::completer::{SharedShell, ShellCompleter};
 use crate::completion::hinter::KrshHinter;
 use crate::completion::{SharedSuggestState, SuggestState};
 use crate::files::history::{Format, History, HistoryEntry};
+use crate::highlight::{HighlightState, KrshHighlighter, SharedHighlightState};
 use crate::prompt::{KrshPrompt, PromptContext};
 use crate::shell::Shell;
 use brush_parser::{ParseError, ParserOptions};
@@ -36,10 +37,16 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 		}
 	}
 
+	let highlight_state: SharedHighlightState = Arc::new(std::sync::Mutex::new(HighlightState::default()));
+	if let Ok(mut state) = highlight_state.lock() {
+		// Before building the editor: the completion menu takes its colors once.
+		state.refresh(&shell);
+	}
+
 	let parser_options = shell.parser_options();
 	// Shared with the Tab completer, which runs while reedline reads input.
 	let shell: SharedShell = Arc::new(tokio::sync::Mutex::new(shell));
-	let mut editor = build_editor(rt, &shell, &suggest_state, parser_options, &past);
+	let mut editor = build_editor(rt, &shell, &suggest_state, &highlight_state, parser_options, &past);
 	drop(past);
 
 	let host = gethostname::gethostname().to_string_lossy().into_owned();
@@ -53,8 +60,15 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 			if let Some(exit) = rt.block_on(run_prompt_command(&mut shell)) {
 				return exit;
 			}
+			let mut autosuggestion = None;
+			if let Ok(mut state) = highlight_state.lock() {
+				state.refresh(&shell);
+				editor = editor.with_visual_selection_style(state.theme().selection());
+				autosuggestion = Some(state.theme().autosuggestion());
+			}
 			if let Ok(mut state) = suggest_state.lock() {
 				state.cwd = shell.working_dir().to_path_buf();
+				state.style = autosuggestion.unwrap_or_default();
 			}
 
 			let style = shell.env_str("KRYSHELL_PROMPT").map(|s| s.into_owned());
@@ -133,6 +147,7 @@ fn build_editor(
 	rt: &Runtime,
 	shell: &SharedShell,
 	suggest_state: &SharedSuggestState,
+	highlight_state: &SharedHighlightState,
 	parser_options: ParserOptions,
 	past: &[HistoryEntry],
 ) -> Reedline {
@@ -140,6 +155,7 @@ fn build_editor(
 		.with_name(COMPLETION_MENU)
 		.with_marker("")
 		.with_columns(10)
+		.with_selected_text_style(search_match_style(highlight_state))
 		// Completion sees the whole line, like readline: words after the cursor
 		// stay visible to completion functions.
 		.with_input_mode(InputMode::FullBuffer);
@@ -150,6 +166,7 @@ fn build_editor(
 		}))
 		.with_history(Box::new(editor_history(past)))
 		.with_hinter(Box::new(KrshHinter::new(suggest_state.clone())))
+		.with_highlighter(Box::new(KrshHighlighter::new(highlight_state.clone())))
 		.with_completer(Box::new(ShellCompleter::new(shell.clone(), rt.handle().clone())))
 		.with_quick_completions(true)
 		.with_partial_completions(true)
@@ -164,6 +181,10 @@ fn build_editor(
 	} else {
 		editor
 	}
+}
+
+fn search_match_style(state: &SharedHighlightState) -> nu_ansi_term::Style {
+	state.lock().map(|s| s.theme().search_match()).unwrap_or_default()
 }
 
 /// reedline's emacs bindings (→ / End / Ctrl-E accept a suggestion, Ctrl-→ one

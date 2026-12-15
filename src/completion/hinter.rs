@@ -1,11 +1,9 @@
 //! Fish-style autosuggestions: history first, then paths.
 
 use super::{SharedSuggestState, SuggestState, paths, words};
-use nu_ansi_term::{Color, Style};
 
 pub struct KrshHinter {
 	state: SharedSuggestState,
-	style: Style,
 	/// The current suggestion: text to append after the cursor.
 	current: String,
 }
@@ -14,7 +12,6 @@ impl KrshHinter {
 	pub fn new(state: SharedSuggestState) -> Self {
 		Self {
 			state,
-			style: Style::new().fg(Color::DarkGray),
 			current: String::new(),
 		}
 	}
@@ -38,9 +35,10 @@ impl reedline::Hinter for KrshHinter {
 			return String::new();
 		};
 		self.current = suggest(&state, line).unwrap_or_default();
+		let style = state.style;
 
 		if use_ansi_coloring && !self.current.is_empty() {
-			self.style.paint(&self.current).to_string()
+			style.paint(&self.current).to_string()
 		} else {
 			self.current.clone()
 		}

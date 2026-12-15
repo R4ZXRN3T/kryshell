@@ -106,6 +106,11 @@ impl UtilState {
 	pub fn lookup(&self, name: &str) -> Option<(Provider, &Path)> {
 		self.applets.get(name).map(|(p, b)| (*p, b.as_path()))
 	}
+
+	/// Whether the builtin `name` (if enabled) is one of the shims registered here.
+	pub fn is_shim(&self, name: &str) -> bool {
+		self.ours.contains(name)
+	}
 }
 
 /// Re-reads the configuration variables and PATH, and (re-)registers shims if
