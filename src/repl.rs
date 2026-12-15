@@ -3,6 +3,7 @@
 use crate::completion::completer::{SharedShell, ShellCompleter};
 use crate::completion::hinter::KrshHinter;
 use crate::completion::{SharedSuggestState, SuggestState};
+use crate::cursor::{self, Cursor, Shape};
 use crate::files::history::{Format, History, HistoryEntry};
 use crate::highlight::{HighlightState, KrshHighlighter, SharedHighlightState};
 use crate::prompt::{KrshPrompt, PromptContext};
@@ -51,9 +52,12 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 
 	let host = gethostname::gethostname().to_string_lossy().into_owned();
 	let mut last_duration: Option<Duration> = None;
+	// Declared after the editor, so it's dropped first and the terminal gets its
+	// default cursor back when the shell exits.
+	let mut cursor = Cursor::default();
 
 	loop {
-		let prompt = {
+		let (prompt, edit_cursor, run_cursor) = {
 			let mut shell = shell.blocking_lock();
 			crate::utils::sync(&mut shell);
 			let _ = shell.check_for_completed_jobs();
@@ -76,17 +80,35 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 				.env_str(if cfg!(windows) { "USERNAME" } else { "USER" })
 				.map(|s| s.into_owned());
 			let cwd = shell.working_dir().to_string_lossy().into_owned();
-			KrshPrompt::new(&PromptContext {
+			let env = exported_env(&shell);
+			let prompt = KrshPrompt::new(&PromptContext {
 				style: style.as_deref(),
 				username: username.as_deref(),
 				cwd: &cwd,
+				env: &env,
 				last_status: shell.last_exit_status(),
 				session_id,
 				last_duration,
-			})
+			});
+			let edit_cursor = cursor::configured(shell.env_str(cursor::EDIT_VAR).as_deref(), Shape::BAR);
+			let run_cursor = cursor::configured(shell.env_str(cursor::RUN_VAR).as_deref(), Shape::BLOCK);
+			(prompt, edit_cursor, run_cursor)
 		};
 
-		let line = match editor.read_line(&prompt) {
+		cursor.set(edit_cursor);
+		let read = loop {
+			match editor.read_line(&prompt) {
+				// A key binding that needs the shell (see `crate::editing`); the
+				// line is kept and reading resumes where it was.
+				Ok(Signal::HostCommand(command)) => {
+					crate::editing::handle(&mut editor, &command);
+				}
+				other => break other,
+			}
+		};
+		cursor.set(run_cursor);
+
+		let line = match read {
 			Ok(Signal::Success(line)) => line,
 			Ok(Signal::CtrlC(_)) => {
 				shell.blocking_lock().set_last_exit_status(INTERRUPTED);
@@ -112,7 +134,7 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 
 		let params = shell.default_exec_params();
 		let source_info = brush_core::SourceInfo::from("main");
-		let result = rt.block_on(shell.run_string(line, &source_info, &params));
+		let result = rt.block_on(run_line(&mut shell, line, &source_info, &params));
 		shell.increment_interactive_line_offset(line_count);
 
 		let exit_requested = match result {
@@ -201,6 +223,18 @@ fn keybindings() -> Keybindings {
 		]),
 	);
 	keys.add_binding(KeyModifiers::SHIFT, KeyCode::BackTab, ReedlineEvent::MenuPrevious);
+
+	// Ctrl-Backspace deletes a word (`foo/bar-baz` → `foo/bar-`). Most terminals
+	// send Ctrl-Backspace as Ctrl-H (^H), so that is bound too, like in fish.
+	let backspace_word = ReedlineEvent::Edit(vec![EditCommand::BackspaceWord]);
+	keys.add_binding(KeyModifiers::CONTROL, KeyCode::Backspace, backspace_word.clone());
+	keys.add_binding(KeyModifiers::CONTROL, KeyCode::Char('h'), backspace_word);
+	// Alt-Backspace deletes a whole shell argument (`ls "my dir"/x` → `ls `).
+	keys.add_binding(
+		KeyModifiers::ALT,
+		KeyCode::Backspace,
+		crate::editing::backspace_argument(),
+	);
 	keys
 }
 
@@ -214,6 +248,37 @@ fn editor_history(past: &[HistoryEntry]) -> FileBackedHistory {
 		let _ = reedline::History::save(&mut editor_history, HistoryItem::from_command_line(entry.cmd.clone()));
 	}
 	editor_history
+}
+
+/// The environment a command run by the shell would get: its exported variables
+/// (arrays aren't exported, like in bash).
+fn exported_env(shell: &Shell) -> Vec<(String, String)> {
+	shell
+		.env()
+		.iter_exported()
+		.filter_map(|(name, var)| match var.resolve_value(shell) {
+			brush_core::ShellValue::String(value) => Some((name.clone(), value)),
+			_ => None,
+		})
+		.collect()
+}
+
+/// Runs one line of input, with aliases expanded the way bash does (see [`crate::alias`]).
+async fn run_line(
+	shell: &mut Shell,
+	line: String,
+	source_info: &brush_core::SourceInfo,
+	params: &brush_core::ExecutionParameters,
+) -> Result<brush_core::ExecutionResult, brush_core::Error> {
+	if !crate::alias::enabled(shell) {
+		return shell.run_string(line, source_info, params).await;
+	}
+	let line = crate::alias::expand(&line, shell.aliases(), &shell.parser_options());
+	// The line is already expanded; brush's own expansion would expand it again.
+	let suspended = crate::alias::suspend(shell);
+	let result = shell.run_string(line, source_info, params).await;
+	crate::alias::resume(shell, suspended);
+	result
 }
 
 /// Runs `$PROMPT_COMMAND`, like bash does before each prompt.

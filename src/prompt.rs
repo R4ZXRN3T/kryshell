@@ -10,6 +10,8 @@ pub struct PromptContext<'a> {
 	pub style: Option<&'a str>,
 	pub username: Option<&'a str>,
 	pub cwd: &'a str,
+	/// The shell's exported variables: what any command it runs would see.
+	pub env: &'a [(String, String)],
 	pub last_status: u8,
 	pub session_id: &'a str,
 	pub last_duration: Option<Duration>,
@@ -116,7 +118,13 @@ impl reedline::Prompt for KrshPrompt {
 
 fn starship(ctx: &PromptContext) -> Option<String> {
 	let mut cmd = Command::new("starship");
+	// starship must see the shell's state, not kryshell's own process: `cd` and
+	// `export` change the former only (e.g. starship shows `$PWD`, not `--path`).
 	cmd.arg("prompt")
+		.env_clear()
+		.envs(ctx.env.iter().map(|(k, v)| (k, v)))
+		.env("PWD", ctx.cwd)
+		.current_dir(ctx.cwd)
 		.env("STARSHIP_SHELL", "krsh")
 		.env("STARSHIP_SESSION_KEY", ctx.session_id)
 		.stdin(Stdio::null())
@@ -124,7 +132,8 @@ fn starship(ctx: &PromptContext) -> Option<String> {
 
 	cmd.arg(format!("--status={}", ctx.last_status))
 		.arg("--jobs=0")
-		.arg(format!("--path={}", ctx.cwd));
+		.arg(format!("--path={}", ctx.cwd))
+		.arg(format!("--logical-path={}", ctx.cwd));
 	if let Some(d) = ctx.last_duration {
 		cmd.arg(format!("--cmd-duration={}", d.as_millis()));
 	}

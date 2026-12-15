@@ -13,6 +13,7 @@ target/
 *.jar
 *.log
 *.msi
+*.lock
 *.pyc
 *.zip
 *temp*

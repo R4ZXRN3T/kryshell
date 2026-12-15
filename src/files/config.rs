@@ -1,6 +1,6 @@
 //! Sourcing the startup files (see [`crate::files::paths::startup_files`]).
 
-use brush_core::{Shell, ShellExtensions, SourceInfo};
+use brush_core::{Shell, ShellExtensions};
 use std::io::Write;
 use std::path::Path;
 
@@ -15,20 +15,13 @@ pub async fn source_startup_files<SE: ShellExtensions>(shell: &mut Shell<SE>, in
 	}
 }
 
-/// Sources one file like bash's `source`, except that Windows (CRLF) line endings
-/// are accepted. Bash would treat each `\r` as part of the last word, turning a
-/// blank line into a command named `\r` and `export X=y` into `X=$'y\r'`.
+/// Sources one file like bash's `source` (see [`crate::source`]), except that
+/// Windows (CRLF) line endings are accepted. Bash would treat each `\r` as part of
+/// the last word, turning a blank line into a command named `\r` and
+/// `export X=y` into `X=$'y\r'`.
 async fn source_file<SE: ShellExtensions>(shell: &mut Shell<SE>, file: &Path) -> Result<(), String> {
-	let bytes = std::fs::read(file).map_err(|err| format!("{err}\n"))?;
-	let text = normalize_line_endings(&String::from_utf8_lossy(&bytes));
-	let program = shell.parse_string(text).map_err(|err| format!("{err}\n"))?;
-
 	let params = shell.default_exec_params();
-	let source_info = SourceInfo::from(file.to_path_buf());
-	if let Err(err) = shell
-		.source_program(&program, &source_info, std::iter::empty::<String>(), &params)
-		.await
-	{
+	if let Err(err) = crate::source::source_file(shell, file, &[], &params).await {
 		let mut message = Vec::new();
 		let _ = shell.display_error(&mut message, &err);
 		return Err(String::from_utf8_lossy(&message).into_owned());

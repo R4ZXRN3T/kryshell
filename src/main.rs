@@ -2,14 +2,18 @@ use brush_builtins::ShellBuilderExt as _;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 
+mod alias;
 mod builtins;
 mod completion;
+mod cursor;
+mod editing;
 pub mod files;
 mod highlight;
 mod paste;
 mod prompt;
 mod repl;
 mod shell;
+mod source;
 mod utils;
 
 const USAGE: &str = "usage: krsh [-c command [name [args…]]] [script [args…]]";
@@ -77,6 +81,15 @@ async fn build_shell(interactive: bool, shell_args: Option<Vec<String>>) -> Resu
 			"clear",
 			brush_core::builtins::Registration::of::<builtins::clear::Clear>(),
 		)
+		// Source files command by command, so aliases they define work further down.
+		.builtin(
+			"source",
+			brush_core::builtins::Registration::of::<source::Source>().special(),
+		)
+		.builtin(
+			".",
+			brush_core::builtins::Registration::of::<source::Source>().special(),
+		)
 		.build()
 		.await
 }
@@ -91,6 +104,18 @@ fn main() {
 		std::process::exit(2);
 	});
 	let interactive = matches!(mode, Mode::Interactive);
+
+	// With job control, every foreground command gets its own process group and the
+	// terminal is handed to it and back. That only works if the shell leads its own
+	// foreground group and ignores SIGTTOU; without this, commands get stopped by
+	// SIGTTOU as soon as they start and the shell waits on them forever.
+	let terminal = if interactive {
+		brush_core::terminal::TerminalControl::acquire()
+			.inspect_err(|err| eprintln!("krsh: cannot take control of the terminal: {err}"))
+			.ok()
+	} else {
+		None
+	};
 
 	let rt = tokio::runtime::Builder::new_multi_thread()
 		.enable_all()
@@ -107,6 +132,7 @@ fn main() {
 		std::process::exit(1);
 	});
 
+	builtins::shopt::install(&mut shell);
 	rt.block_on(files::config::source_startup_files(&mut shell, interactive));
 	utils::sync(&mut shell);
 
@@ -134,6 +160,8 @@ fn main() {
 		}
 	};
 
+	// Hand the terminal back to whoever had it (process::exit skips destructors).
+	drop(terminal);
 	std::process::exit(i32::from(status));
 }
 
