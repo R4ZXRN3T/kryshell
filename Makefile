@@ -22,6 +22,9 @@ release:
 	@powershell -NoProfile -Command "Copy-Item 'target/release/$(PROGRAM).exe' './$(PROGRAM).exe' -Force"
 	@echo Done!
 
+run: debug
+	./$(PROGRAM).exe
+
 install: release
 	@echo Copying exe to Program Files...
 	@powershell -NoProfile -Command "New-Item -ItemType Directory -Force 'C:\Program Files\$(PROGRAM)' | Out-Null; Copy-Item './$(PROGRAM).exe' 'C:\Program Files\$(PROGRAM)\$(PROGRAM).exe' -Force"
@@ -62,6 +65,9 @@ release:
 	@echo Build complete! Copying to project root...
 	@cp "target/release/$(PROGRAM)" "./$(PROGRAM)"
 	@echo Done!
+
+run: debug
+	./$(PROGRAM)
 
 install: release
 	@if [ "$$(uname -s)" = "Darwin" ]; then \
