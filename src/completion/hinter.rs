@@ -1,4 +1,4 @@
-//! Fish-style autosuggestions: history first, then paths.
+//! Fish-style autosuggestions: history first, then command names, then paths.
 
 use super::{SharedSuggestState, SuggestState, paths, words};
 
@@ -59,11 +59,15 @@ impl reedline::Hinter for KrshHinter {
 
 /// The suggestion for `line`, as text to append.
 pub fn suggest(state: &SuggestState, line: &str) -> Option<String> {
-	history_suggestion(state, line).or_else(|| path_suggestion(state, line))
+	history_suggestion(state, line)
+		.or_else(|| command_suggestion(state, line))
+		.or_else(|| path_suggestion(state, line))
 }
 
 /// The newest history entry extending `line`, preferring entries that ran in the
-/// current directory and succeeded.
+/// current directory and succeeded. Like fish, entries that can't work here
+/// are skipped: relative commands (`./x`) from other directories, and `cd`
+/// into directories that don't exist from here.
 fn history_suggestion(state: &SuggestState, line: &str) -> Option<String> {
 	let cwd = state.cwd.to_string_lossy();
 	// Tiers: 0 = same dir and succeeded, 1 = succeeded, 2 = anything.
@@ -72,7 +76,11 @@ fn history_suggestion(state: &SuggestState, line: &str) -> Option<String> {
 		if entry.cmd.len() <= line.len() || !entry.cmd.starts_with(line) {
 			continue;
 		}
-		let tier = match (entry.success, entry.cwd.as_deref() == Some(&*cwd)) {
+		let same_dir = entry.cwd.as_deref() == Some(&*cwd);
+		if !same_dir && (entry.dir_bound || !cd_target_exists(state, &entry.cmd)) {
+			continue;
+		}
+		let tier = match (entry.success, same_dir) {
 			(true, true) => 0,
 			(true, false) => 1,
 			(false, _) => 2,
@@ -88,6 +96,41 @@ fn history_suggestion(state: &SuggestState, line: &str) -> Option<String> {
 		.flatten()
 		.next()
 		.map(|cmd| cmd[line.len()..].to_owned())
+}
+
+/// For `cd <dir>`, whether `<dir>` exists from the current directory. Other
+/// commands pass.
+fn cd_target_exists(state: &SuggestState, cmd: &str) -> bool {
+	let mut parts = cmd.split_whitespace();
+	if parts.next() != Some("cd") {
+		return true;
+	}
+	let (Some(target), None) = (parts.next(), parts.next()) else {
+		return true;
+	};
+	if target.contains(['$', '`', '\'', '"', '\\', '*']) || target == "-" {
+		return true;
+	}
+	let path = match target.strip_prefix('~') {
+		Some(rest) if rest.is_empty() || rest.starts_with('/') => match &state.home {
+			Some(home) => home.join(rest.trim_start_matches('/')),
+			None => return true,
+		},
+		_ => state.cwd.join(target),
+	};
+	path.is_dir()
+}
+
+/// A command name extending the word being typed, if it's in command position.
+fn command_suggestion(state: &SuggestState, line: &str) -> Option<String> {
+	let word = words::last_word(line)?;
+	let typed = word.unescaped.as_str();
+	if !word.is_command_position || typed.contains(['/', '\\']) || typed.starts_with(['.', '~']) {
+		return None;
+	}
+	let commands = state.commands.read().ok()?;
+	let name = commands.best(typed, &state.usage)?;
+	Some(words::escape(&name[typed.len()..]))
 }
 
 fn path_suggestion(state: &SuggestState, line: &str) -> Option<String> {
@@ -118,6 +161,36 @@ fn next_token(hint: &str) -> &str {
 mod tests {
 	use super::*;
 	use std::path::PathBuf;
+
+	#[test]
+	fn skips_history_that_cannot_work_here() {
+		let s = state(
+			"/a",
+			&[("./build.sh --release", "/b", 0), ("cd nowhere-xyz", "/b", 0)],
+		);
+		assert_eq!(history_suggestion(&s, "./bu"), None);
+		assert_eq!(history_suggestion(&s, "cd no"), None);
+		let s = state("/b", &[("./build.sh --release", "/b", 0)]);
+		assert_eq!(history_suggestion(&s, "./bu").as_deref(), Some("ild.sh --release"));
+		let s = state("/a", &[("/usr/bin/env x", "/b", 0), ("ls ./src", "/b", 0)]);
+		assert_eq!(history_suggestion(&s, "/usr").as_deref(), Some("/bin/env x"));
+		assert_eq!(history_suggestion(&s, "ls").as_deref(), Some(" ./src"));
+	}
+
+	#[test]
+	fn suggests_commands() {
+		let mut s = state("/a", &[("cat x", "/b", 0)]);
+		if let Ok(mut c) = s.commands.write() {
+			c.set_internal(["cal", "cargo", "cat", "cd"].map(String::from));
+		}
+		assert_eq!(command_suggestion(&s, "ca").as_deref(), Some("t"));
+		assert_eq!(command_suggestion(&s, "ls; car").as_deref(), Some("go"));
+		assert_eq!(command_suggestion(&s, "sudo car").as_deref(), Some("go"));
+		assert_eq!(command_suggestion(&s, "echo ca"), None);
+		assert_eq!(command_suggestion(&s, "cat"), None);
+		s.cwd = PathBuf::from("/c");
+		assert_eq!(suggest(&s, "ca").as_deref(), Some("t x"));
+	}
 
 	fn state(cwd: &str, entries: &[(&str, &str, i32)]) -> SuggestState {
 		let mut s = SuggestState {

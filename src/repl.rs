@@ -1,7 +1,9 @@
 //! The interactive loop: reedline for editing, brush for running.
 
 use crate::completion::completer::{SharedShell, ShellCompleter};
+use crate::completion::commands::SharedCommands;
 use crate::completion::hinter::KrshHinter;
+use crate::completion::menu::{PreviewMenu, PreviewRange, RepaintSlot};
 use crate::completion::{SharedSuggestState, SuggestState};
 use crate::cursor::{self, Cursor, Shape};
 use crate::files::history::{Format, History, HistoryEntry};
@@ -32,8 +34,13 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 	let history = crate::files::paths::default_history_file().and_then(|p| History::open(p, Format::Jsonl).ok());
 	let past = history.as_ref().and_then(|h| h.load().ok()).unwrap_or_default();
 
-	let suggest_state: SharedSuggestState =
-		Arc::new(std::sync::Mutex::new(SuggestState::new(etcetera::home_dir().ok())));
+	// PATH is scanned in the background, so the first prompt doesn't wait for it.
+	let commands = SharedCommands::default();
+	refresh_commands(&commands, &shell);
+	let suggest_state: SharedSuggestState = Arc::new(std::sync::Mutex::new(SuggestState::new(
+		etcetera::home_dir().ok(),
+		commands.clone(),
+	)));
 	if let Ok(mut state) = suggest_state.lock() {
 		for entry in &past {
 			state.push(entry.cmd.clone(), entry.cwd.clone(), entry.exit);
@@ -52,7 +59,7 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 	let parser_options = shell.parser_options();
 	// Shared with the Tab completer, which runs while reedline reads input.
 	let shell: SharedShell = Arc::new(tokio::sync::Mutex::new(shell));
-	let mut editor = build_editor(rt, &shell, &suggest_state, &highlight_state, parser_options, &past)
+	let mut editor = build_editor(rt, &shell, &commands, &suggest_state, &highlight_state, parser_options, &past)
 		// Prompt start / input start (OSC 133 A and B); see `crate::terminal`.
 		.with_semantic_markers(integration.enabled().then(Osc133Markers::boxed));
 	drop(past);
@@ -70,6 +77,7 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 			if let Some(exit) = rt.block_on(run_prompt_command(&mut shell)) {
 				return exit;
 			}
+			refresh_commands(&commands, &shell);
 			let mut autosuggestion = None;
 			if let Ok(mut state) = highlight_state.lock() {
 				state.refresh(&shell);
@@ -177,9 +185,29 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 	}
 }
 
+/// Brings the command names suggestions use up to date (rescanning `PATH`
+/// in the background only if it changed).
+fn refresh_commands(commands: &SharedCommands, shell: &Shell) {
+	let path = shell.env_str("PATH").map(|p| p.into_owned()).unwrap_or_default();
+	crate::completion::commands::refresh(commands, &path);
+	let internal: Vec<String> = shell
+		.builtins()
+		.iter()
+		.filter(|(_, b)| b.is_enabled())
+		.map(|(name, _)| name.to_owned())
+		.chain(shell.funcs().iter().map(|(name, _)| name.clone()))
+		.chain(shell.aliases().keys().cloned())
+		.collect();
+	if let Ok(mut commands) = commands.write() {
+		commands.set_internal(internal);
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_editor(
 	rt: &Runtime,
 	shell: &SharedShell,
+	commands: &SharedCommands,
 	suggest_state: &SharedSuggestState,
 	highlight_state: &SharedHighlightState,
 	parser_options: ParserOptions,
@@ -193,20 +221,26 @@ fn build_editor(
 		// Completion sees the whole line, like readline: words after the cursor
 		// stay visible to completion functions.
 		.with_input_mode(InputMode::FullBuffer);
+	// Tab shows the selected completion in the line; see `crate::completion::menu`.
+	let preview = PreviewRange::default();
+	let repaint = RepaintSlot::default();
+	let menu = PreviewMenu::new(menu, preview.clone(), repaint.clone());
 
-	let editor = Reedline::create()
+	let mut editor = Reedline::create()
 		.with_validator(Box::new(BashValidator {
 			options: parser_options,
 		}))
 		.with_history(Box::new(editor_history(past)))
 		.with_hinter(Box::new(KrshHinter::new(suggest_state.clone())))
-		.with_highlighter(Box::new(KrshHighlighter::new(highlight_state.clone())))
-		.with_completer(Box::new(ShellCompleter::new(shell.clone(), rt.handle().clone())))
+		.with_highlighter(Box::new(KrshHighlighter::new(highlight_state.clone(), preview)))
+		.with_completer(Box::new(ShellCompleter::new(shell.clone(), commands.clone(), rt.handle().clone())))
 		.with_quick_completions(true)
-		.with_partial_completions(true)
+		// The first Tab shows the first completion instead (Esc puts back what was typed).
+		.with_partial_completions(false)
 		.with_menu(ReedlineMenu::EngineCompleter(Box::new(menu)))
 		.with_edit_mode(Box::new(Emacs::new(keybindings())))
 		.use_bracketed_paste(true);
+	let _ = repaint.set(editor.repaint_signal());
 	// crossterm has no bracketed paste on Windows, so a paste arrives as key
 	// presses; tell it from typing by timing instead. Elsewhere bracketed paste
 	// works (and the timing fallback can stall large pastes, see reedline docs).
@@ -264,7 +298,7 @@ fn editor_history(past: &[HistoryEntry]) -> FileBackedHistory {
 
 /// The environment a command run by the shell would get: its exported variables
 /// (arrays aren't exported, like in bash).
-fn exported_env(shell: &Shell) -> Vec<(String, String)> {
+pub(crate) fn exported_env(shell: &Shell) -> Vec<(String, String)> {
 	shell
 		.env()
 		.iter_exported()

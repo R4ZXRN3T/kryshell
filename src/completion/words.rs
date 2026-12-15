@@ -2,6 +2,8 @@
 
 /// The word being typed at the end of `line`.
 pub struct LastWord {
+	/// Where the word starts in the line.
+	pub start: usize,
 	/// The word with backslash escapes removed.
 	pub unescaped: String,
 	/// Whether it's the first word of a command (i.e. a command name).
@@ -97,6 +99,14 @@ fn is_prefix_word(word: &str) -> bool {
 /// word being typed (empty if `line` ends in a separator). Redirections and
 /// their targets are left out.
 fn command_words(line: &str) -> Vec<(usize, usize)> {
+	split_commands(line).pop().unwrap_or_default()
+}
+
+/// Byte ranges of the words of every simple command in `line` (split at `;`,
+/// `|`, `&`, `(` and newlines). The last command always ends in the word at
+/// the end of `line`, which may be empty.
+fn split_commands(line: &str) -> Vec<Vec<(usize, usize)>> {
+	let mut commands = Vec::new();
 	let mut words = Vec::new();
 	let mut word_start = 0;
 	let mut escaped = false;
@@ -122,7 +132,9 @@ fn command_words(line: &str) -> Vec<(usize, usize)> {
 					}
 				}
 				if starts_command(c) {
-					words.clear();
+					if !words.is_empty() {
+						commands.push(std::mem::take(&mut words));
+					}
 					redirect = false;
 				} else if matches!(c, '<' | '>') {
 					// `2>`: the fd number belongs to the redirection.
@@ -140,7 +152,55 @@ fn command_words(line: &str) -> Vec<(usize, usize)> {
 		}
 	}
 	words.push((word_start, line.len()));
-	words
+	commands.push(words);
+	commands
+}
+
+/// The words of the command the cursor is in, unquoted, starting at the
+/// command name (assignments and keywords in front are skipped). The last one
+/// is the word being typed. `None` while the command name itself is typed.
+pub struct CommandArgs {
+	pub words: Vec<String>,
+	/// Where the word being typed starts.
+	pub word_start: usize,
+	/// The quote the word being typed starts with, if any.
+	pub quote: Option<char>,
+}
+
+pub fn command_args(line: &str, pos: usize) -> Option<CommandArgs> {
+	let before = line.get(..pos)?;
+	let ranges = command_words(before);
+	let first = ranges.iter().position(|&(s, e)| !is_prefix_word(&before[s..e]))?;
+	let ranges = &ranges[first..];
+	if ranges.len() < 2 {
+		return None;
+	}
+	let &(word_start, _) = ranges.last()?;
+	Some(CommandArgs {
+		words: ranges.iter().map(|&(s, e)| unquote(&before[s..e])).collect(),
+		word_start,
+		quote: before[word_start..].chars().next().filter(|c| matches!(c, '\'' | '"')),
+	})
+}
+
+/// The names of the commands run by `line`, looking through wrappers:
+/// `A=1 sudo ./x | grep y` → `["./x", "grep"]`.
+pub fn command_names(line: &str) -> Vec<String> {
+	let mut names = Vec::new();
+	for ranges in split_commands(line) {
+		let words: Vec<String> = ranges.iter().map(|&(s, e)| unquote(&line[s..e])).collect();
+		let Some(mut i) = words.iter().position(|w| !w.is_empty() && !is_prefix_word(w)) else {
+			continue;
+		};
+		while let Some(mut args) = crate::wrappers::Args::start(&words[i]) {
+			match (i + 1..words.len()).find(|&j| args.next(&words[j]) == crate::wrappers::Arg::Command) {
+				Some(j) => i = j,
+				None => break,
+			}
+		}
+		names.push(words[i].clone());
+	}
+	names
 }
 
 /// Removes quotes and backslashes (good enough to recognize command names).
@@ -162,6 +222,7 @@ pub fn last_word(line: &str) -> Option<LastWord> {
 		return None;
 	}
 	Some(LastWord {
+		start: word_start,
 		unescaped: unescape(raw),
 		is_command_position: command_position || unwrap(line, line.len()).is_some_and(|u| u.at_command),
 	})

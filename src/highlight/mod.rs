@@ -30,16 +30,18 @@
 //! | `KRYSHELL_COLOR_VALID_PATH`      | added to existing paths              | `--underline`                    |
 //! | `KRYSHELL_COLOR_AUTOSUGGESTION`  | the suggestion after the cursor      | `brblack`                        |
 //! | `KRYSHELL_COLOR_SELECTION`       | selected text (Shift+arrows)         | `white --bold --background=brblack` |
-//! | `KRYSHELL_COLOR_SEARCH_MATCH`    | selected completion (read at startup) | `white --bold --background=brblack` |
+//! | `KRYSHELL_COLOR_SEARCH_MATCH`    | selected completion (read at startup); its background also marks the completion shown in the line | `white --bold --background=brblack` |
 
 mod lexer;
 pub mod theme;
 
+use crate::completion::menu::PreviewRange;
 use crate::shell::Shell;
 use brush_core::sys::fs::PathExt as _;
 use lexer::{CommandKind, Lookup, Mark};
 use reedline::StyledText;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use theme::Theme;
@@ -175,11 +177,14 @@ impl Lookup for HighlightState {
 
 pub struct KrshHighlighter {
 	state: SharedHighlightState,
+	/// Text a completion was put in for (see [`crate::completion::menu`]); it
+	/// gets the background of `KRYSHELL_COLOR_SEARCH_MATCH`.
+	preview: PreviewRange,
 }
 
 impl KrshHighlighter {
-	pub fn new(state: SharedHighlightState) -> Self {
-		Self { state }
+	pub fn new(state: SharedHighlightState, preview: PreviewRange) -> Self {
+		Self { state, preview }
 	}
 }
 
@@ -191,27 +196,34 @@ impl reedline::Highlighter for KrshHighlighter {
 			return out;
 		};
 		let marks = lexer::classify(line, cursor, &mut *state);
-		render(line, &marks, &state.theme)
+		let preview = self.preview.lock().ok().and_then(|r| r.clone());
+		render(line, &marks, &state.theme, preview)
 	}
 }
 
-/// Joins runs of equally marked characters into styled strings.
-fn render(line: &str, marks: &[Mark], theme: &Theme) -> StyledText {
+/// Joins runs of equally marked characters into styled strings; `preview`
+/// gets a background.
+fn render(line: &str, marks: &[Mark], theme: &Theme, preview: Option<Range<usize>>) -> StyledText {
+	let background = theme.search_match().background.unwrap_or(nu_ansi_term::Color::DarkGray);
+	let style = |(mark, previewed): (Mark, bool)| {
+		let style = theme.style(mark);
+		if previewed { style.on(background) } else { style }
+	};
 	let mut out = StyledText::new();
-	let mut run: Option<(usize, Mark)> = None;
+	let mut run: Option<(usize, (Mark, bool))> = None;
 	for (i, _) in line.char_indices() {
-		let mark = marks[i];
+		let key = (marks[i], preview.as_ref().is_some_and(|r| r.contains(&i)));
 		match run {
-			Some((_, current)) if current == mark => {}
+			Some((_, current)) if current == key => {}
 			Some((start, current)) => {
-				out.push((theme.style(current), line[start..i].to_owned()));
-				run = Some((i, mark));
+				out.push((style(current), line[start..i].to_owned()));
+				run = Some((i, key));
 			}
-			None => run = Some((i, mark)),
+			None => run = Some((i, key)),
 		}
 	}
 	if let Some((start, current)) = run {
-		out.push((theme.style(current), line[start..].to_owned()));
+		out.push((style(current), line[start..].to_owned()));
 	}
 	out
 }
