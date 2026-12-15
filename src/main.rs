@@ -15,6 +15,7 @@ mod repl;
 mod shell;
 mod source;
 mod utils;
+mod wrappers;
 
 const USAGE: &str = "usage: krsh [-c command [name [args…]]] [script [args…]]";
 

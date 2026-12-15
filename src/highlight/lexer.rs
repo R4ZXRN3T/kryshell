@@ -76,9 +76,6 @@ const KEYWORDS: [&str; 22] = [
 	"function", "time", "{", "}", "!", "[[", "]]", "coproc",
 ];
 
-/// Commands whose first non-option argument is again a command name.
-const WRAPPERS: [&str; 3] = ["command", "builtin", "exec"];
-
 /// Redirection operators, longest first.
 const REDIRECTIONS: [&str; 12] = ["<<<", "<<-", "<<", "<>", "<&", "<", ">>", ">&", ">|", ">", "&>>", "&>"];
 
@@ -125,8 +122,8 @@ enum Pending {
 struct State {
 	/// The next word is a command name.
 	command: bool,
-	/// After `command` / `builtin` / `exec`: the next non-option word is a command name.
-	wrapper: bool,
+	/// After `sudo`, `command`, `time`, …: their arguments, up to the wrapped command.
+	wrapper: Option<crate::wrappers::Args>,
 	pending: Pending,
 	/// Open `(` subshells.
 	depth: usize,
@@ -144,7 +141,7 @@ impl State {
 	fn new() -> Self {
 		Self {
 			command: true,
-			wrapper: false,
+			wrapper: None,
 			pending: Pending::None,
 			depth: 0,
 			cases: 0,
@@ -157,7 +154,7 @@ impl State {
 	/// After `;`, `&&`, `|`, a newline, …: a new command starts.
 	fn new_command(&mut self) {
 		self.command = true;
-		self.wrapper = false;
+		self.wrapper = None;
 		self.pending = Pending::None;
 		self.test = false;
 	}
@@ -506,9 +503,13 @@ impl Lexer<'_, '_> {
 					st.test = false;
 					Role::Keyword
 				}
-				_ if st.command || (st.wrapper && !text.starts_with('-')) => {
+				_ if st.command
+					|| st.wrapper.as_mut().is_some_and(|args| {
+						args.next(word.literal.as_deref().unwrap_or(text)) == crate::wrappers::Arg::Command
+					}) =>
+				{
 					st.command = false;
-					st.wrapper = word.literal.as_deref().is_some_and(|w| WRAPPERS.contains(&w));
+					st.wrapper = word.literal.as_deref().and_then(crate::wrappers::Args::start);
 					function_definition = self.defines_function();
 					match word.literal.as_deref() {
 						_ if function_definition => Role::Function,
@@ -802,7 +803,7 @@ mod tests {
 	impl Lookup for Fake {
 		fn command(&mut self, name: &str) -> std::option::Option<CommandKind> {
 			match name {
-				"ls" | "git" | "cat" | "grep" | "/bin/sh" => Some(CommandKind::External),
+				"ls" | "git" | "cat" | "grep" | "sudo" | "/bin/sh" => Some(CommandKind::External),
 				"echo" | "command" => Some(CommandKind::Builtin),
 				"ll" => Some(CommandKind::Function),
 				_ => None,
@@ -1026,6 +1027,16 @@ mod tests {
 		assert_eq!(
 			runs("command -v nope"),
 			r(&[("command", Builtin), ("-v", Option), ("nope", Error)])
+		);
+		assert_eq!(
+			runs("sudo -u root nope x"),
+			r(&[
+				("sudo", Command),
+				("-u", Option),
+				("root", Param),
+				("nope", Error),
+				("x", Param)
+			])
 		);
 		assert_eq!(
 			runs("[[ -f a && -n b ]]"),

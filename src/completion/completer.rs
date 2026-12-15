@@ -31,6 +31,12 @@ impl ShellCompleter {
 
 impl reedline::Completer for ShellCompleter {
 	fn complete(&mut self, line: &str, pos: usize) -> CompletionResult {
+		// After `sudo`, `time`, …, complete the wrapped command as if it stood alone.
+		let unwrapped = super::words::unwrap(line, pos);
+		let (line, pos) = match &unwrapped {
+			Some(u) => (u.line.as_str(), u.pos),
+			None => (line, pos),
+		};
 		// Called from the REPL thread while reedline reads input, i.e. outside the
 		// runtime and while nobody else holds the shell.
 		let completions = self.runtime.block_on(async {
@@ -43,10 +49,18 @@ impl reedline::Completer for ShellCompleter {
 			completions.map(|c| (c, working_dir))
 		});
 
-		let suggestions = match completions {
+		let mut suggestions = match completions {
 			Some((completions, working_dir)) => to_suggestions(line, pos, completions, &working_dir),
 			None => Vec::new(),
 		};
+		if let Some(u) = unwrapped {
+			for span in suggestions.iter_mut().map(|s| &mut s.span) {
+				if span.start >= u.at {
+					span.start += u.removed;
+					span.end += u.removed;
+				}
+			}
+		}
 		CompletionResult::fresh(suggestions)
 	}
 }
@@ -249,6 +263,17 @@ mod tests {
 		assert!(
 			names.contains(&"Cargo.toml") && names.contains(&"Cargo.lock"),
 			"{names:?}"
+		);
+
+		let wrapped = values(&mut completer, "sudo -E cat src/ma");
+		assert_eq!(wrapped, vec![("main.rs".to_owned(), Span { start: 16, end: 18 }, true)]);
+
+		let wrapped_command = values(&mut completer, "time carg");
+		assert!(
+			wrapped_command
+				.iter()
+				.any(|c| c.0 == "cargo" && c.1 == Span { start: 5, end: 9 }),
+			"{wrapped_command:?}"
 		);
 
 		let commands = values(&mut completer, "carg");
