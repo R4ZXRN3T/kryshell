@@ -8,10 +8,12 @@ use crate::files::history::{Format, History, HistoryEntry};
 use crate::highlight::{HighlightState, KrshHighlighter, SharedHighlightState};
 use crate::prompt::{KrshPrompt, PromptContext};
 use crate::shell::Shell;
+use crate::terminal::Integration;
 use brush_parser::{ParseError, ParserOptions};
 use reedline::{
 	ColumnarMenu, EditCommand, Emacs, FileBackedHistory, HistoryItem, InputMode, KeyCode, KeyModifiers, Keybindings,
-	MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal, ValidationResult, Validator, default_emacs_keybindings,
+	MenuBuilder, Osc133Markers, Reedline, ReedlineEvent, ReedlineMenu, Signal, ValidationResult, Validator,
+	default_emacs_keybindings,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -44,13 +46,17 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 		state.refresh(&shell);
 	}
 
+	let host = gethostname::gethostname().to_string_lossy().into_owned();
+	let integration = Integration::new(shell.env_str(crate::terminal::VAR).as_deref(), &host);
+
 	let parser_options = shell.parser_options();
 	// Shared with the Tab completer, which runs while reedline reads input.
 	let shell: SharedShell = Arc::new(tokio::sync::Mutex::new(shell));
-	let mut editor = build_editor(rt, &shell, &suggest_state, &highlight_state, parser_options, &past);
+	let mut editor = build_editor(rt, &shell, &suggest_state, &highlight_state, parser_options, &past)
+		// Prompt start / input start (OSC 133 A and B); see `crate::terminal`.
+		.with_semantic_markers(integration.enabled().then(Osc133Markers::boxed));
 	drop(past);
 
-	let host = gethostname::gethostname().to_string_lossy().into_owned();
 	let mut last_duration: Option<Duration> = None;
 	// Declared after the editor, so it's dropped first and the terminal gets its
 	// default cursor back when the shell exits.
@@ -80,6 +86,7 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 				.env_str(if cfg!(windows) { "USERNAME" } else { "USER" })
 				.map(|s| s.into_owned());
 			let cwd = shell.working_dir().to_string_lossy().into_owned();
+			integration.prompt(&cwd, shell.env_str("HOME").as_deref());
 			let env = exported_env(&shell);
 			let prompt = KrshPrompt::new(&PromptContext {
 				style: style.as_deref(),
@@ -90,12 +97,13 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 				session_id,
 				last_duration,
 			});
-			let edit_cursor = cursor::configured(shell.env_str(cursor::EDIT_VAR).as_deref(), Shape::BAR);
-			let run_cursor = cursor::configured(shell.env_str(cursor::RUN_VAR).as_deref(), Shape::BLOCK);
+			let edit_cursor = cursor::configured(shell.env_str(cursor::EDIT_VAR).as_deref(), Shape::BLINKING_BAR);
+			let run_cursor = cursor::configured(shell.env_str(cursor::RUN_VAR).as_deref(), Shape::DEFAULT);
 			(prompt, edit_cursor, run_cursor)
 		};
 
 		cursor.set(edit_cursor);
+
 		let read = loop {
 			match editor.read_line(&prompt) {
 				// A key binding that needs the shell (see `crate::editing`); the
@@ -106,7 +114,6 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 				other => break other,
 			}
 		};
-		cursor.set(run_cursor);
 
 		let line = match read {
 			Ok(Signal::Success(line)) => line,
@@ -134,6 +141,9 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 
 		let params = shell.default_exec_params();
 		let source_info = brush_core::SourceInfo::from("main");
+		// Like fish's `fish_preexec`: only when a command actually runs.
+		cursor.set(run_cursor);
+		integration.command_start(&line);
 		let result = rt.block_on(run_line(&mut shell, line, &source_info, &params));
 		shell.increment_interactive_line_offset(line_count);
 
@@ -145,6 +155,8 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 				false
 			}
 		};
+
+		integration.command_end(shell.last_exit_status());
 
 		let elapsed = started.elapsed();
 		last_duration = Some(elapsed);

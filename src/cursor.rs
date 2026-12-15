@@ -1,9 +1,12 @@
 //! Cursor shape: one while editing the command line, another while a command runs.
 //!
-//! | Variable                 | Default | Used                          |
-//! |--------------------------|---------|-------------------------------|
-//! | `KRYSHELL_CURSOR_EDIT`   | `bar`   | while the prompt reads a line |
-//! | `KRYSHELL_CURSOR_RUN`    | `block` | while a command runs          |
+//! | Variable                 | Default        | Used                          |
+//! |--------------------------|----------------|-------------------------------|
+//! | `KRYSHELL_CURSOR_EDIT`   | `blinking-bar` | while the prompt reads a line |
+//! | `KRYSHELL_CURSOR_RUN`    | `default`      | while a command runs          |
+//!
+//! The defaults match kitty's shell integration for fish: a blinking bar at the
+//! prompt, and the terminal's own configured shape (`\e[0 q`) for commands.
 //!
 //! Values: `block`, `underline`, `bar`, each optionally prefixed with `blinking-`
 //! (`blinking-bar`); `default` for the terminal's own configured shape; `none`
@@ -21,8 +24,7 @@ pub struct Shape(u8);
 impl Shape {
 	/// The terminal's configured default shape.
 	pub const DEFAULT: Shape = Shape(0);
-	pub const BLOCK: Shape = Shape(2);
-	pub const BAR: Shape = Shape(6);
+	pub const BLINKING_BAR: Shape = Shape(5);
 
 	/// Parses a config value. `Ok(None)` means "don't touch the cursor".
 	pub fn parse(value: &str) -> Result<Option<Shape>, ()> {
@@ -104,9 +106,9 @@ mod tests {
 
 	#[test]
 	fn unset_or_invalid_falls_back() {
-		assert_eq!(configured(None, Shape::BAR), Some(Shape::BAR));
-		assert_eq!(configured(Some("nope"), Shape::BAR), Some(Shape::BAR));
-		assert_eq!(configured(Some("none"), Shape::BAR), None);
-		assert_eq!(configured(Some("underline"), Shape::BAR), Some(Shape(4)));
+		assert_eq!(configured(None, Shape::BLINKING_BAR), Some(Shape::BLINKING_BAR));
+		assert_eq!(configured(Some("nope"), Shape::DEFAULT), Some(Shape::DEFAULT));
+		assert_eq!(configured(Some("none"), Shape::BLINKING_BAR), None);
+		assert_eq!(configured(Some("underline"), Shape::BLINKING_BAR), Some(Shape(4)));
 	}
 }

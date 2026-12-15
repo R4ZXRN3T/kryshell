@@ -14,6 +14,7 @@ mod prompt;
 mod repl;
 mod shell;
 mod source;
+mod terminal;
 mod utils;
 mod wrappers;
 

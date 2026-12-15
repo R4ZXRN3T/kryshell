@@ -47,3 +47,8 @@ debug-assertions = true
 overflow-checks = true
 panic = "unwind"
 rpath = true
+
+# Fork with relative cursor moves while repainting, so kitty's cursor_trail works
+# (branch kitty-cursor-trail, based on the v0.53.0 release).
+[patch.crates-io]
+reedline = { git = "https://github.com/R4ZXRN3T/reedline", rev = "ab511a52731f789ad37a766184b8278080795c2a" }
