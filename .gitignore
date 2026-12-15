@@ -17,3 +17,5 @@ target/
 *.pyc
 *.zip
 *temp*
+krsh
+krsh.exe
