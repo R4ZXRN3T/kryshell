@@ -1,6 +1,7 @@
 //! Path suggestions for the word under the cursor.
 
 use super::words::{LastWord, escape};
+use crate::fscache::FsCache;
 use std::path::{Path, PathBuf};
 
 fn is_sep(c: char) -> bool {
@@ -16,8 +17,9 @@ fn looks_like_path(s: &str) -> bool {
 /// Like fish, it picks the first match in (case-insensitive) alphabetical order;
 /// directories get a trailing separator. Hidden entries are only suggested once a
 /// `.` has been typed. Command names are only completed as paths if they look
-/// like one (`./x`, `~/x`, `dir/x`).
-pub fn suggest(word: &LastWord, cwd: &Path, home: Option<&Path>) -> Option<String> {
+/// like one (`./x`, `~/x`, `dir/x`). `None` too while the directory is still
+/// being read (see [`crate::fscache`]).
+pub fn suggest(word: &LastWord, cwd: &Path, home: Option<&Path>, fs: &FsCache) -> Option<String> {
 	let typed = word.unescaped.as_str();
 	if word.is_command_position && !looks_like_path(typed) {
 		return None;
@@ -29,19 +31,19 @@ pub fn suggest(word: &LastWord, cwd: &Path, home: Option<&Path>) -> Option<Strin
 	};
 	let dir = resolve_dir(dir_part, cwd, home)?;
 
-	let mut best: Option<(String, bool)> = None;
-	for entry in std::fs::read_dir(&dir).ok()?.flatten() {
-		let name = entry.file_name().to_string_lossy().into_owned();
+	let entries = fs.list(&dir)?;
+	let mut best: Option<(&str, bool)> = None;
+	for entry in entries.iter() {
+		let (name, is_dir) = (entry.name.as_str(), entry.is_dir);
 		if !name.starts_with(prefix) || (name.starts_with('.') && !prefix.starts_with('.')) {
 			continue;
 		}
-		let is_dir = entry.path().is_dir(); // follows symlinks
 		if name.len() == prefix.len() && !is_dir {
 			continue; // already complete
 		}
 		let better = match &best {
 			None => true,
-			Some((current, _)) => sort_key(&name) < sort_key(current),
+			Some((current, _)) => sort_key(name) < sort_key(current),
 		};
 		if better {
 			best = Some((name, is_dir));
@@ -81,7 +83,7 @@ mod tests {
 	use crate::completion::words::last_word;
 
 	fn suggest_in(dir: &Path, line: &str) -> Option<String> {
-		suggest(&last_word(line)?, dir, None)
+		suggest(&last_word(line)?, dir, None, &FsCache::blocking())
 	}
 
 	#[test]

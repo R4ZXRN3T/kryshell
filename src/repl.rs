@@ -7,6 +7,7 @@ use crate::completion::menu::{PreviewMenu, PreviewRange, RepaintSlot};
 use crate::completion::{SharedSuggestState, SuggestState};
 use crate::cursor::{self, Cursor, Shape};
 use crate::files::history::{Format, History, HistoryEntry};
+use crate::fscache::FsCache;
 use crate::highlight::{HighlightState, KrshHighlighter, SharedHighlightState};
 use crate::prompt::{KrshPrompt, PromptContext};
 use crate::shell::Shell;
@@ -37,9 +38,14 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 	// PATH is scanned in the background, so the first prompt doesn't wait for it.
 	let commands = SharedCommands::default();
 	refresh_commands(&commands, &shell);
+	// Highlighting and suggestions look at the file system in the background,
+	// so typing doesn't wait for slow disks; the line is repainted with the answers.
+	let repaint = RepaintSlot::default();
+	let fs = FsCache::new(repaint.clone());
 	let suggest_state: SharedSuggestState = Arc::new(std::sync::Mutex::new(SuggestState::new(
 		etcetera::home_dir().ok(),
 		commands.clone(),
+		fs.clone(),
 	)));
 	if let Ok(mut state) = suggest_state.lock() {
 		for entry in &past {
@@ -47,7 +53,7 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 		}
 	}
 
-	let highlight_state: SharedHighlightState = Arc::new(std::sync::Mutex::new(HighlightState::default()));
+	let highlight_state: SharedHighlightState = Arc::new(std::sync::Mutex::new(HighlightState::new(fs)));
 	if let Ok(mut state) = highlight_state.lock() {
 		// Before building the editor: the completion menu takes its colors once.
 		state.refresh(&shell);
@@ -67,6 +73,7 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 		&highlight_state,
 		parser_options,
 		&past,
+		&repaint,
 	)
 	// Prompt start / input start (OSC 133 A and B); see `crate::terminal`.
 	.with_semantic_markers(integration.enabled().then(Osc133Markers::boxed));
@@ -225,6 +232,7 @@ fn build_editor(
 	highlight_state: &SharedHighlightState,
 	parser_options: ParserOptions,
 	past: &[HistoryEntry],
+	repaint: &RepaintSlot,
 ) -> Reedline {
 	let menu = ColumnarMenu::default()
 		.with_name(COMPLETION_MENU)
@@ -236,7 +244,6 @@ fn build_editor(
 		.with_input_mode(InputMode::FullBuffer);
 	// Tab shows the selected completion in the line; see `crate::completion::menu`.
 	let preview = PreviewRange::default();
-	let repaint = RepaintSlot::default();
 	let menu = PreviewMenu::new(menu, preview.clone(), repaint.clone());
 
 	let mut editor = Reedline::create()

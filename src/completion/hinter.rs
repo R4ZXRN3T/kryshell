@@ -98,8 +98,8 @@ fn history_suggestion(state: &SuggestState, line: &str) -> Option<String> {
 		.map(|cmd| cmd[line.len()..].to_owned())
 }
 
-/// For `cd <dir>`, whether `<dir>` exists from the current directory. Other
-/// commands pass.
+/// For `cd <dir>`, whether `<dir>` exists from the current directory (as far
+/// as known yet; see [`crate::fscache`]). Other commands pass.
 fn cd_target_exists(state: &SuggestState, cmd: &str) -> bool {
 	let mut parts = cmd.split_whitespace();
 	if parts.next() != Some("cd") {
@@ -118,7 +118,7 @@ fn cd_target_exists(state: &SuggestState, cmd: &str) -> bool {
 		},
 		_ => state.cwd.join(target),
 	};
-	path.is_dir()
+	state.fs.meta(&path).is_some_and(|m| m.is_dir)
 }
 
 /// A command name extending the word being typed, if it's in command position.
@@ -135,7 +135,7 @@ fn command_suggestion(state: &SuggestState, line: &str) -> Option<String> {
 
 fn path_suggestion(state: &SuggestState, line: &str) -> Option<String> {
 	let word = words::last_word(line)?;
-	paths::suggest(&word, &state.cwd, state.home.as_deref())
+	paths::suggest(&word, &state.cwd, state.home.as_deref(), &state.fs)
 }
 
 /// Leading whitespace plus the next word (including a trailing path separator,
@@ -192,6 +192,7 @@ mod tests {
 	fn state(cwd: &str, entries: &[(&str, &str, i32)]) -> SuggestState {
 		let mut s = SuggestState {
 			cwd: PathBuf::from(cwd),
+			fs: crate::fscache::FsCache::blocking(),
 			..Default::default()
 		};
 		for (cmd, dir, exit) in entries {

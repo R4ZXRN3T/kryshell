@@ -36,8 +36,8 @@ mod lexer;
 pub mod theme;
 
 use crate::completion::menu::PreviewRange;
+use crate::fscache::FsCache;
 use crate::shell::Shell;
-use brush_core::sys::fs::PathExt as _;
 use lexer::{CommandKind, Lookup, Mark};
 use reedline::StyledText;
 use std::collections::HashMap;
@@ -52,16 +52,22 @@ pub struct HighlightState {
 	theme: Theme,
 	cwd: PathBuf,
 	home: Option<PathBuf>,
-	path: Vec<PathBuf>,
 	/// Builtins, functions and aliases.
 	names: HashMap<String, CommandKind>,
-	/// PATH lookups made since the last refresh.
-	found: HashMap<String, bool>,
+	/// Answers file system questions without blocking typing.
+	fs: FsCache,
 }
 
 pub type SharedHighlightState = Arc<Mutex<HighlightState>>;
 
 impl HighlightState {
+	pub fn new(fs: FsCache) -> Self {
+		Self {
+			fs,
+			..Default::default()
+		}
+	}
+
 	pub fn theme(&self) -> &Theme {
 		&self.theme
 	}
@@ -74,10 +80,6 @@ impl HighlightState {
 			.filter(|h| !h.is_empty())
 			.map(|h| PathBuf::from(&*h))
 			.or_else(|| etcetera::home_dir().ok());
-		self.path = shell
-			.env_str("PATH")
-			.map(|p| brush_core::sys::fs::split_paths(&*p).collect())
-			.unwrap_or_default();
 
 		// Later entries win, like in bash: alias, function, builtin.
 		self.names.clear();
@@ -98,8 +100,12 @@ impl HighlightState {
 		for name in functions {
 			self.names.insert(name.clone(), CommandKind::Function);
 		}
-		// The last command may have installed or removed programs.
-		self.found.clear();
+		// The last command may have installed or removed programs and files.
+		let path = shell
+			.env_str("PATH")
+			.map(|p| brush_core::sys::fs::split_paths(&*p).collect())
+			.unwrap_or_default();
+		self.fs.invalidate(path);
 	}
 
 	/// `word` as a path: `~` and `~/…` expanded, relative to the working directory.
@@ -121,36 +127,30 @@ fn is_separator(c: char) -> bool {
 	c == '/' || (cfg!(windows) && c == '\\')
 }
 
+// File system answers that aren't known yet (see [`crate::fscache`]) count as
+// fine: a command isn't red, an argument isn't underlined, until it's known.
 impl Lookup for HighlightState {
 	fn command(&mut self, name: &str) -> Option<CommandKind> {
 		if name.is_empty() {
 			return None;
 		}
 		if name.contains(is_separator) {
-			let runnable = self.resolve(name).is_some_and(|p| !p.is_dir() && p.executable());
+			let runnable = self
+				.resolve(name)
+				.is_some_and(|p| self.fs.meta(&p).is_none_or(|m| m.executable));
 			return runnable.then_some(CommandKind::External);
 		}
 		if let Some(&kind) = self.names.get(name) {
 			return Some(kind);
 		}
-		let found = match self.found.get(name) {
-			Some(&found) => found,
-			None => {
-				let found = brush_core::pathsearch::search_for_executable(self.path.iter(), name)
-					.next()
-					.is_some();
-				self.found.insert(name.to_owned(), found);
-				found
-			}
-		};
-		found.then_some(CommandKind::External)
+		self.fs.command(name).unwrap_or(true).then_some(CommandKind::External)
 	}
 
 	fn is_path(&mut self, word: &str, prefix: bool) -> bool {
 		let Some(path) = self.resolve(word) else {
 			return false;
 		};
-		if path.symlink_metadata().is_ok() {
+		if self.fs.meta(&path).is_some_and(|m| m.exists) {
 			return true;
 		}
 		if !prefix || word.ends_with(is_separator) {
@@ -160,16 +160,15 @@ impl Lookup for HighlightState {
 			return false;
 		};
 		let start = start.to_string_lossy();
-		let Ok(entries) = std::fs::read_dir(dir) else {
+		let Some(entries) = self.fs.list(dir) else {
 			return false;
 		};
-		entries.flatten().any(|entry| {
-			let name = entry.file_name();
-			let name = name.to_string_lossy();
+		let start_lower = start.to_lowercase();
+		entries.iter().any(|entry| {
 			if cfg!(windows) {
-				name.to_lowercase().starts_with(&start.to_lowercase())
+				entry.name.to_lowercase().starts_with(&start_lower)
 			} else {
-				name.starts_with(&*start)
+				entry.name.starts_with(&*start)
 			}
 		})
 	}

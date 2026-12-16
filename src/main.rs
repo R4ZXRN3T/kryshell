@@ -8,6 +8,7 @@ mod completion;
 mod cursor;
 mod editing;
 pub mod files;
+mod fscache;
 mod highlight;
 mod paste;
 mod posix;

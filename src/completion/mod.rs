@@ -48,6 +48,8 @@ pub struct SuggestState {
 	pub style: nu_ansi_term::Style,
 	/// Command names, for suggesting a command nobody typed before.
 	pub commands: SharedCommands,
+	/// Answers file system questions without blocking typing.
+	pub fs: crate::fscache::FsCache,
 	/// Oldest first.
 	entries: Vec<SuggestEntry>,
 	/// How often each command name was run, according to `entries`.
@@ -57,10 +59,11 @@ pub struct SuggestState {
 pub type SharedSuggestState = Arc<Mutex<SuggestState>>;
 
 impl SuggestState {
-	pub fn new(home: Option<PathBuf>, commands: SharedCommands) -> Self {
+	pub fn new(home: Option<PathBuf>, commands: SharedCommands, fs: crate::fscache::FsCache) -> Self {
 		Self {
 			home,
 			commands,
+			fs,
 			..Default::default()
 		}
 	}
