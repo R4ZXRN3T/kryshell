@@ -96,8 +96,15 @@ jobs:
         with:
           pkgname: ${{ matrix.pkgname }}
           pkgbuild: packaging/aur/${{ matrix.pkgname }}/PKGBUILD
-          assets: packaging/aur/${{ matrix.pkgname }}/${{ matrix.pkgname }}.install
+          # .gitignore whitelists the package files: updpkgsums downloads the
+          # sources into the AUR checkout and the action commits with `git add --all`.
+          assets: |
+            packaging/aur/${{ matrix.pkgname }}/${{ matrix.pkgname }}.install
+            packaging/aur/${{ matrix.pkgname }}/.gitignore
           updpkgsums: true
+          # Untrack everything so files committed by earlier runs (e.g. source
+          # tarballs) get removed; the action re-adds what .gitignore allows.
+          post_process: git rm -r --cached --quiet .
           commit_username: ${{ vars.AUR_USERNAME }}
           commit_email: ${{ vars.AUR_EMAIL }}
           ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
