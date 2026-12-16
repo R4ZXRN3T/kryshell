@@ -97,7 +97,9 @@ pub fn paths(typed: &str, cwd: &Path, home: Option<&Path>, dirs_only: bool) -> V
 	for (dir_text, dir) in expand_dirs(dir_part, sep, cwd, home) {
 		let Ok(entries) = std::fs::read_dir(&dir) else { continue };
 		for entry in entries.flatten() {
-			let Ok(name) = entry.file_name().into_string() else { continue };
+			let Ok(name) = entry.file_name().into_string() else {
+				continue;
+			};
 			if name.starts_with('.') && !last.starts_with('.') {
 				continue;
 			}
@@ -105,7 +107,11 @@ pub fn paths(typed: &str, cwd: &Path, home: Option<&Path>, dirs_only: bool) -> V
 			if dirs_only && !is_dir {
 				continue;
 			}
-			let Some(rank) = (if last.is_empty() { Some(Rank::Prefix) } else { rank(&name, last) }) else {
+			let Some(rank) = (if last.is_empty() {
+				Some(Rank::Prefix)
+			} else {
+				rank(&name, last)
+			}) else {
 				continue;
 			};
 			let mut text = format!("{dir_text}{name}");
@@ -139,7 +145,9 @@ fn expand_dirs(dir_part: &str, sep: char, cwd: &Path, home: Option<&Path>) -> Ve
 			let Ok(entries) = std::fs::read_dir(path) else { continue };
 			let lower = component.to_lowercase();
 			for entry in entries.flatten() {
-				let Ok(name) = entry.file_name().into_string() else { continue };
+				let Ok(name) = entry.file_name().into_string() else {
+					continue;
+				};
 				if name.to_lowercase().starts_with(&lower) && entry.path().is_dir() {
 					next.push((format!("{text}{name}{sep}"), entry.path()));
 				}
@@ -162,7 +170,12 @@ fn split_root<'a>(dir_part: &'a str, cwd: &Path, home: Option<&Path>) -> (&'a st
 		return (&dir_part[..1], Some(PathBuf::from(&dir_part[..1])), &dir_part[1..]);
 	}
 	let bytes = dir_part.as_bytes();
-	if cfg!(windows) && bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && is_sep(bytes[2] as char) {
+	if cfg!(windows)
+		&& bytes.len() >= 3
+		&& bytes[0].is_ascii_alphabetic()
+		&& bytes[1] == b':'
+		&& is_sep(bytes[2] as char)
+	{
 		return (&dir_part[..3], Some(PathBuf::from(&dir_part[..3])), &dir_part[3..]);
 	}
 	("", Some(cwd.to_path_buf()), dir_part)
@@ -200,12 +213,18 @@ mod tests {
 		std::fs::write(tmp.join("README.md"), "").unwrap();
 
 		let texts = |typed: &str, dirs_only: bool| -> Vec<String> {
-			paths(typed, &tmp, None, dirs_only).into_iter().map(|m| m.text).collect()
+			paths(typed, &tmp, None, dirs_only)
+				.into_iter()
+				.map(|m| m.text)
+				.collect()
 		};
 		assert_eq!(texts("lock", false), ["Cargo.lock"]);
 		assert_eq!(texts("readme", false), ["README.md"]);
 		assert_eq!(texts("s/c/com", false), ["src/completion/completer.rs"]);
-		assert_eq!(texts("s/c/", false), ["src/completion/completer.rs", "src/completion/hinter.rs"]);
+		assert_eq!(
+			texts("s/c/", false),
+			["src/completion/completer.rs", "src/completion/hinter.rs"]
+		);
 		assert_eq!(texts("SR", true), ["src/"]);
 		assert_eq!(texts("src/cmpl/", false), Vec::<String>::new());
 		assert_eq!(texts("rdm", false), ["README.md"]);

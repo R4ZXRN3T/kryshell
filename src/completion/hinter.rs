@@ -164,10 +164,7 @@ mod tests {
 
 	#[test]
 	fn skips_history_that_cannot_work_here() {
-		let s = state(
-			"/a",
-			&[("./build.sh --release", "/b", 0), ("cd nowhere-xyz", "/b", 0)],
-		);
+		let s = state("/a", &[("./build.sh --release", "/b", 0), ("cd nowhere-xyz", "/b", 0)]);
 		assert_eq!(history_suggestion(&s, "./bu"), None);
 		assert_eq!(history_suggestion(&s, "cd no"), None);
 		let s = state("/b", &[("./build.sh --release", "/b", 0)]);

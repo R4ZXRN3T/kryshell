@@ -113,8 +113,7 @@ fn scan(path: &str) -> (Vec<String>, Option<Carapace>) {
 fn command_name<'a>(file_name: &'a str, path: &Path) -> Option<&'a str> {
 	let dot = file_name.rfind('.')?;
 	let ext = file_name[dot..].to_ascii_uppercase();
-	(dot > 0 && super::completer::executable_extensions().contains(&ext) && path.is_file())
-		.then(|| &file_name[..dot])
+	(dot > 0 && super::completer::executable_extensions().contains(&ext) && path.is_file()).then(|| &file_name[..dot])
 }
 
 #[cfg(not(windows))]
@@ -151,6 +150,10 @@ mod tests {
 		let path = std::env::var("PATH").unwrap_or_default();
 		let (names, _) = scan(&path);
 		let shell = if cfg!(windows) { "cmd" } else { "sh" };
-		assert!(names.iter().any(|n| n.eq_ignore_ascii_case(shell)), "{} names", names.len());
+		assert!(
+			names.iter().any(|n| n.eq_ignore_ascii_case(shell)),
+			"{} names",
+			names.len()
+		);
 	}
 }

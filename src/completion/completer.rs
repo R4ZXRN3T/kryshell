@@ -366,11 +366,7 @@ mod tests {
 					.build(),
 			)
 			.unwrap();
-		let mut completer = ShellCompleter::new(
-			Arc::new(Mutex::new(shell)),
-			Default::default(),
-			rt.handle().clone(),
-		);
+		let mut completer = ShellCompleter::new(Arc::new(Mutex::new(shell)), Default::default(), rt.handle().clone());
 
 		let values = |c: &mut ShellCompleter, line: &str| -> Vec<(String, Span, bool)> {
 			let CompletionResult::Fresh { suggestions, .. } = c.complete(line, line.len()) else {

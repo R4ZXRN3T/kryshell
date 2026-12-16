@@ -1,7 +1,7 @@
 //! The interactive loop: reedline for editing, brush for running.
 
-use crate::completion::completer::{SharedShell, ShellCompleter};
 use crate::completion::commands::SharedCommands;
+use crate::completion::completer::{SharedShell, ShellCompleter};
 use crate::completion::hinter::KrshHinter;
 use crate::completion::menu::{PreviewMenu, PreviewRange, RepaintSlot};
 use crate::completion::{SharedSuggestState, SuggestState};
@@ -59,9 +59,17 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 	let parser_options = shell.parser_options();
 	// Shared with the Tab completer, which runs while reedline reads input.
 	let shell: SharedShell = Arc::new(tokio::sync::Mutex::new(shell));
-	let mut editor = build_editor(rt, &shell, &commands, &suggest_state, &highlight_state, parser_options, &past)
-		// Prompt start / input start (OSC 133 A and B); see `crate::terminal`.
-		.with_semantic_markers(integration.enabled().then(Osc133Markers::boxed));
+	let mut editor = build_editor(
+		rt,
+		&shell,
+		&commands,
+		&suggest_state,
+		&highlight_state,
+		parser_options,
+		&past,
+	)
+	// Prompt start / input start (OSC 133 A and B); see `crate::terminal`.
+	.with_semantic_markers(integration.enabled().then(Osc133Markers::boxed));
 	drop(past);
 
 	let mut last_duration: Option<Duration> = None;
@@ -238,7 +246,11 @@ fn build_editor(
 		.with_history(Box::new(editor_history(past)))
 		.with_hinter(Box::new(KrshHinter::new(suggest_state.clone())))
 		.with_highlighter(Box::new(KrshHighlighter::new(highlight_state.clone(), preview)))
-		.with_completer(Box::new(ShellCompleter::new(shell.clone(), commands.clone(), rt.handle().clone())))
+		.with_completer(Box::new(ShellCompleter::new(
+			shell.clone(),
+			commands.clone(),
+			rt.handle().clone(),
+		)))
 		.with_quick_completions(true)
 		// The first Tab shows the first completion instead (Esc puts back what was typed).
 		.with_partial_completions(false)

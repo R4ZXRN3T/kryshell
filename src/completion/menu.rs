@@ -188,7 +188,12 @@ impl Menu for PreviewMenu {
 		self.inner.can_quick_complete()
 	}
 
-	fn can_partially_complete(&mut self, values_updated: bool, editor: &mut Editor, completer: &mut dyn Completer) -> bool {
+	fn can_partially_complete(
+		&mut self,
+		values_updated: bool,
+		editor: &mut Editor,
+		completer: &mut dyn Completer,
+	) -> bool {
 		self.on_original(editor, |inner, editor| {
 			inner.can_partially_complete(values_updated, editor, completer)
 		})
