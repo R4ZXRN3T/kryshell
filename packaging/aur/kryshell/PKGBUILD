@@ -14,7 +14,7 @@ optdepends=('carapace: argument completions for 1000+ commands'
 conflicts=('kryshell-bin')
 options=('!debug')
 install=$pkgname.install
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$pkgver.tar.gz")
 sha256sums=('SKIP')
 
 prepare() {
