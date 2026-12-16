@@ -1,51 +1,52 @@
 EXECUTABLE_NAME := krsh
 PROGRAM_NAME := kryshell
 
+# Building as root/administrator asks for confirmation first. Set ALLOW_ROOT=1 to skip.
+# `make install` builds as the current user and only escalates for copying the binary:
+#   Windows:       UAC prompt
+#   Linux / macOS: first of doas, sudo, run0, pkexec (override with ESCALATE=<tool>)
 
-.PHONY: debug release install remove clean
+.PHONY: debug release install remove clean run check-elevation
 
 # --------------------------------------------------
-# Windows / MSVC
+# Windows
 # --------------------------------------------------
 
 ifeq ($(OS),Windows_NT)
 
-debug:
+PS := powershell -NoProfile -ExecutionPolicy Bypass
+
+check-elevation:
+	@$(PS) -File scripts/check-elevation.ps1
+
+debug: check-elevation
 	@echo Building in Debug mode...
 	@cargo build
 	@echo Build complete! Copying to project root...
-	@powershell -NoProfile -Command "Copy-Item 'target/debug/$(EXECUTABLE_NAME).exe' './$(EXECUTABLE_NAME).exe' -Force"
+	@$(PS) -Command "Copy-Item 'target/debug/$(EXECUTABLE_NAME).exe' './$(EXECUTABLE_NAME).exe' -Force"
 	@echo Done!
 
-release:
+release: check-elevation
 	@echo Building in Release mode...
 	@cargo build --release
 	@echo Build complete! Copying to project root...
-	@powershell -NoProfile -Command "Copy-Item 'target/release/$(EXECUTABLE_NAME).exe' './$(EXECUTABLE_NAME).exe' -Force"
+	@$(PS) -Command "Copy-Item 'target/release/$(EXECUTABLE_NAME).exe' './$(EXECUTABLE_NAME).exe' -Force"
 	@echo Done!
 
 run: debug
 	./$(EXECUTABLE_NAME).exe
 
 install: release
-	@echo Copying exe to Program Files...
-	@powershell -NoProfile -Command "New-Item -ItemType Directory -Force 'C:\Program Files\$(PROGRAM_NAME)' | Out-Null; Copy-Item './$(EXECUTABLE_NAME).exe' 'C:\Program Files\$(PROGRAM_NAME)\$(EXECUTABLE_NAME).exe' -Force"
-	@echo Done! Creating environment variable...
-	@powershell -NoProfile -Command "$$path = [Environment]::GetEnvironmentVariable('Path', 'Machine'); if ($$path -notlike '*C:\Program Files\$(PROGRAM_NAME)*') { [Environment]::SetEnvironmentVariable('Path', $$path + ';C:\Program Files\$(PROGRAM_NAME)', 'Machine') }"
-	@echo Done!
+	@$(PS) -File scripts/install.ps1 -Executable $(EXECUTABLE_NAME) -Program $(PROGRAM_NAME) -Source "target/release/$(EXECUTABLE_NAME).exe"
 
 remove:
-	@echo Removing exe from Program Files...
-	@powershell -NoProfile -Command "Remove-Item -Recurse -Force 'C:\Program Files\$(PROGRAM_NAME)' -ErrorAction SilentlyContinue"
-	@echo Done! Removing environment variable...
-	@powershell -NoProfile -Command "$$path = [Environment]::GetEnvironmentVariable('Path', 'Machine'); $$entry = 'C:\Program Files\$(PROGRAM_NAME)'; $$entries = $$path -split ';' | Where-Object { $$_ -and $$_ -ne $$entry }; [Environment]::SetEnvironmentVariable('Path', ($$entries -join ';'), 'Machine')"
-	@echo Done!
+	@$(PS) -File scripts/install.ps1 -Executable $(EXECUTABLE_NAME) -Program $(PROGRAM_NAME) -Uninstall
 
 clean:
 	@echo Cleaning build artifacts...
 	@cargo clean
 	@echo Removing exe from project root...
-	@powershell -NoProfile -Command "Remove-Item -Force './$(EXECUTABLE_NAME).exe' -ErrorAction SilentlyContinue; Remove-Item -Force './$(EXECUTABLE_NAME)' -ErrorAction SilentlyContinue; exit 0"
+	@$(PS) -Command "Remove-Item -Force './$(EXECUTABLE_NAME).exe' -ErrorAction SilentlyContinue; Remove-Item -Force './$(EXECUTABLE_NAME)' -ErrorAction SilentlyContinue; exit 0"
 	@echo Done!
 
 # --------------------------------------------------
@@ -54,14 +55,22 @@ clean:
 
 else
 
-debug:
+PREFIX ?= /usr/local
+BINDIR := $(DESTDIR)$(PREFIX)/bin
+# Register in /etc/shells (needed for chsh), except when staging into a DESTDIR.
+REGISTER_SHELL := $(if $(DESTDIR),,--register-shell)
+
+check-elevation:
+	@sh scripts/check-elevation.sh
+
+debug: check-elevation
 	@echo Building in Debug mode...
 	@cargo build
 	@echo Build complete! Copying to project root...
 	@cp "target/debug/$(EXECUTABLE_NAME)" "./$(EXECUTABLE_NAME)"
 	@echo Done!
 
-release:
+release: check-elevation
 	@echo Building in Release mode...
 	@cargo build --release
 	@echo Build complete! Copying to project root...
@@ -72,30 +81,10 @@ run: debug
 	./$(EXECUTABLE_NAME)
 
 install: release
-	@if [ "$$(uname -s)" = "Darwin" ]; then \
-		echo Copying binary to /usr/local/bin...; \
-		sudo cp "./$(EXECUTABLE_NAME)" "/usr/local/bin/$(EXECUTABLE_NAME)"; \
-	elif [ "$$(uname -s)" = "Linux" ]; then \
-		echo Copying binary to /usr/bin...; \
-		sudo cp "./$(EXECUTABLE_NAME)" "/usr/bin/$(EXECUTABLE_NAME)"; \
-	else \
-		echo Unsupported operating system; \
-		exit 1; \
-	fi
-	@echo Done!
+	@sh scripts/install.sh install "$(CURDIR)/target/release/$(EXECUTABLE_NAME)" "$(BINDIR)" $(REGISTER_SHELL)
 
 remove:
-	@if [ "$$(uname -s)" = "Darwin" ]; then \
-		echo Removing binary from /usr/local/bin...; \
-		sudo rm -f "/usr/local/bin/$(EXECUTABLE_NAME)"; \
-	elif [ "$$(uname -s)" = "Linux" ]; then \
-		echo Removing binary from /usr/bin...; \
-		sudo rm -f "/usr/bin/$(EXECUTABLE_NAME)"; \
-	else \
-		echo Unsupported operating system; \
-		exit 1; \
-	fi
-	@echo Done!
+	@sh scripts/install.sh uninstall "$(BINDIR)/$(EXECUTABLE_NAME)" $(REGISTER_SHELL)
 
 clean:
 	@echo Cleaning build artifacts...
