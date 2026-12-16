@@ -1,0 +1,31 @@
+# Maintainer: Arian Pieroni <rizelloyd@gmail.com>
+
+_pkgname=kryshell
+pkgname=kryshell-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A cross-platform shell with Bash syntax, smart completions and a POSIX mode (prebuilt binary)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/R4ZXRN3T/kryshell"
+license=('GPL-3.0-only')
+depends=('glibc' 'gcc-libs')
+optdepends=('carapace: argument completions for 1000+ commands'
+            'starship: starship prompt (KRYSHELL_PROMPT=starship)')
+provides=("$_pkgname=$pkgver")
+conflicts=("$_pkgname")
+options=('!strip' '!debug')
+install=$pkgname.install
+source=("$_pkgname-$pkgver-LICENSE::https://raw.githubusercontent.com/R4ZXRN3T/kryshell/$pkgver/LICENSE"
+        "$_pkgname-$pkgver-README.md::https://raw.githubusercontent.com/R4ZXRN3T/kryshell/$pkgver/README.md")
+source_x86_64=("$_pkgname-$pkgver-x86_64.zip::$url/releases/download/$pkgver/$_pkgname-$pkgver-Linux-x86_64.zip")
+source_aarch64=("$_pkgname-$pkgver-aarch64.zip::$url/releases/download/$pkgver/$_pkgname-$pkgver-Linux-aarch64.zip")
+sha256sums=('SKIP'
+            'SKIP')
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+	install -Dm755 krsh -t "$pkgdir/usr/bin/"
+	install -Dm644 "$_pkgname-$pkgver-README.md" "$pkgdir/usr/share/doc/$_pkgname/README.md"
+	install -Dm644 "$_pkgname-$pkgver-LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
