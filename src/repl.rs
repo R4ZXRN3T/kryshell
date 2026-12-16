@@ -74,7 +74,8 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 			let mut shell = shell.blocking_lock();
 			crate::utils::sync(&mut shell);
 			let _ = shell.check_for_completed_jobs();
-			if let Some(exit) = rt.block_on(run_prompt_command(&mut shell)) {
+			let posix = crate::posix::enabled(&shell);
+			if !posix && let Some(exit) = rt.block_on(run_prompt_command(&mut shell)) {
 				return exit;
 			}
 			refresh_commands(&commands, &shell);
@@ -96,15 +97,19 @@ pub fn run(rt: &Runtime, shell: Shell, session_id: &str) -> u8 {
 			let cwd = shell.working_dir().to_string_lossy().into_owned();
 			integration.prompt(&cwd, shell.env_str("HOME").as_deref());
 			let env = exported_env(&shell);
-			let prompt = KrshPrompt::new(&PromptContext {
-				style: style.as_deref(),
-				username: username.as_deref(),
-				cwd: &cwd,
-				env: &env,
-				last_status: shell.last_exit_status(),
-				session_id,
-				last_duration,
-			});
+			let prompt = if posix {
+				rt.block_on(posix_prompt(&mut shell))
+			} else {
+				KrshPrompt::new(&PromptContext {
+					style: style.as_deref(),
+					username: username.as_deref(),
+					cwd: &cwd,
+					env: &env,
+					last_status: shell.last_exit_status(),
+					session_id,
+					last_duration,
+				})
+			};
 			let edit_cursor = cursor::configured(shell.env_str(cursor::EDIT_VAR).as_deref(), Shape::BLINKING_BAR);
 			let run_cursor = cursor::configured(shell.env_str(cursor::RUN_VAR).as_deref(), Shape::DEFAULT);
 			(prompt, edit_cursor, run_cursor)
@@ -347,6 +352,23 @@ async fn run_prompt_command(shell: &mut Shell) -> Option<u8> {
 	}
 	shell.restore_command_status(saved);
 	None
+}
+
+/// `$PS1` and `$PS2`, expanded, for POSIX mode.
+async fn posix_prompt(shell: &mut Shell) -> KrshPrompt {
+	let left = shell.compose_prompt().await;
+	let left = or_report(shell, left);
+	let continuation = shell.compose_continuation_prompt().await;
+	let continuation = or_report(shell, continuation);
+	KrshPrompt::from_parts(left, continuation)
+}
+
+/// The prompt, or an empty one after printing why it couldn't be expanded.
+fn or_report(shell: &Shell, prompt: Result<String, brush_core::Error>) -> String {
+	prompt.unwrap_or_else(|err| {
+		let _ = shell.display_error(&mut shell.stderr(), &err);
+		String::new()
+	})
 }
 
 /// Tells reedline whether Enter should run the buffer or start a new line.

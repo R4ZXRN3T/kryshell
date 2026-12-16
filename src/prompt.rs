@@ -33,6 +33,11 @@ impl KrshPrompt {
 		let continuation = " ".repeat(last_line_width(&left));
 		Self { left, continuation }
 	}
+
+	/// A prompt the shell rendered itself (`$PS1` / `$PS2`).
+	pub fn from_parts(left: String, continuation: String) -> Self {
+		Self { left, continuation }
+	}
 }
 
 /// Display width of the line the cursor starts on, ignoring escape sequences.

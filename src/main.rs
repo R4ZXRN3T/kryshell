@@ -10,6 +10,7 @@ mod editing;
 pub mod files;
 mod highlight;
 mod paste;
+mod posix;
 mod prompt;
 mod repl;
 mod shell;
@@ -18,7 +19,7 @@ mod terminal;
 mod utils;
 mod wrappers;
 
-const USAGE: &str = "usage: krsh [-c command [name [args…]]] [script [args…]]";
+const USAGE: &str = "usage: krsh [--posix] [-c command [name [args…]]] [script [args…]]";
 
 pub fn new_session_id() -> String {
 	uuid::Uuid::now_v7().simple().to_string()
@@ -41,17 +42,31 @@ enum Mode {
 	Stdin,
 }
 
-fn parse_args() -> Result<Mode, String> {
-	let mut args = std::env::args().skip(1);
-	match args.next().as_deref() {
-		None if std::io::stdin().is_terminal() => Ok(Mode::Interactive),
-		None => Ok(Mode::Stdin),
+/// What to run, and how.
+struct Invocation {
+	mode: Mode,
+	/// `--posix`, see [`posix`].
+	posix: bool,
+}
+
+fn parse_args() -> Result<Invocation, String> {
+	let mut args = std::env::args();
+	let argv0 = args.next();
+	let mut posix = posix::implied(argv0.as_deref());
+	let mut args = args.peekable();
+	// Long options come first, before `-c` or the script.
+	while args.next_if(|arg| arg == "--posix").is_some() {
+		posix = true;
+	}
+	let mode = match args.next().as_deref() {
+		None if std::io::stdin().is_terminal() => Mode::Interactive,
+		None => Mode::Stdin,
 		Some("-c") => {
 			let command = args.next().ok_or("-c: option requires an argument")?;
-			Ok(Mode::Command {
+			Mode::Command {
 				command,
 				args: args.collect(),
-			})
+			}
 		}
 		Some("-h" | "--help") => {
 			println!("{USAGE}");
@@ -61,39 +76,68 @@ fn parse_args() -> Result<Mode, String> {
 			println!("kryshell {}", env!("CARGO_PKG_VERSION"));
 			std::process::exit(0);
 		}
-		Some(flag) if flag.starts_with('-') && flag != "-" => Err(format!("{flag}: invalid option\n{USAGE}")),
-		Some(path) => Ok(Mode::Script {
+		Some("--") => match args.next() {
+			None if std::io::stdin().is_terminal() => Mode::Interactive,
+			None => Mode::Stdin,
+			Some(path) => Mode::Script {
+				path: PathBuf::from(path),
+				args: args.collect(),
+			},
+		},
+		Some(flag) if flag.starts_with('-') && flag != "-" => return Err(format!("{flag}: invalid option\n{USAGE}")),
+		Some(path) => Mode::Script {
 			path: PathBuf::from(path),
 			args: args.collect(),
-		}),
-	}
+		},
+	};
+	Ok(Invocation { mode, posix })
 }
 
-async fn build_shell(interactive: bool, shell_args: Option<Vec<String>>) -> Result<shell::Shell, brush_core::Error> {
-	brush_core::Shell::builder_with_extensions::<shell::Extensions>()
+async fn build_shell(
+	interactive: bool,
+	posix: bool,
+	shell_args: Option<Vec<String>>,
+) -> Result<shell::Shell, brush_core::Error> {
+	let builtin_set = if posix {
+		brush_builtins::BuiltinSet::ShMode
+	} else {
+		brush_builtins::BuiltinSet::BashMode
+	};
+	let mut shell = brush_core::Shell::builder_with_extensions::<shell::Extensions>()
 		.interactive(interactive)
+		.posix(posix)
+		.sh_mode(posix)
 		// kryshell sources its own startup files (env.krsh, conf.d, config.krsh, ~/.krshrc).
 		.profile(brush_core::ProfileLoadBehavior::Skip)
 		.rc(brush_core::RcLoadBehavior::Skip)
-		.shell_name("krsh".to_owned())
+		.shell_name(if posix { "sh" } else { "krsh" }.to_owned())
 		.maybe_shell_args(shell_args)
 		.shell_product_display_str(format!("kryshell {}", env!("CARGO_PKG_VERSION")))
-		.default_builtins(brush_builtins::BuiltinSet::BashMode)
-		.builtin(
-			"clear",
-			brush_core::builtins::Registration::of::<builtins::clear::Clear>(),
-		)
-		// Source files command by command, so aliases they define work further down.
-		.builtin(
+		.default_builtins(builtin_set)
+		.build()
+		.await?;
+
+	// Source files command by command, so aliases they define work further down.
+	// `source` is bash's name for `.`; POSIX has only `.`.
+	let registry = shell.builtins_mut();
+	registry.register(
+		".",
+		brush_core::builtins::Registration::of::<source::Source>().special(),
+	);
+	if posix {
+		posix::install(&mut shell);
+	} else {
+		registry.register(
 			"source",
 			brush_core::builtins::Registration::of::<source::Source>().special(),
-		)
-		.builtin(
-			".",
-			brush_core::builtins::Registration::of::<source::Source>().special(),
-		)
-		.build()
-		.await
+		);
+		registry.register(
+			"clear",
+			brush_core::builtins::Registration::of::<builtins::clear::Clear>(),
+		);
+		builtins::shopt::install(&mut shell);
+	}
+	Ok(shell)
 }
 
 fn main() {
@@ -101,7 +145,7 @@ fn main() {
 	#[cfg(windows)]
 	let _ = ctrlc::set_handler(|| {});
 
-	let mode = parse_args().unwrap_or_else(|err| {
+	let Invocation { mode, posix } = parse_args().unwrap_or_else(|err| {
 		eprintln!("krsh: {err}");
 		std::process::exit(2);
 	});
@@ -129,13 +173,18 @@ fn main() {
 		Mode::Script { args, .. } => Some(args.clone()),
 		_ => None,
 	};
-	let mut shell = rt.block_on(build_shell(interactive, shell_args)).unwrap_or_else(|err| {
-		eprintln!("krsh: cannot create shell: {err}");
-		std::process::exit(1);
-	});
+	let mut shell = rt
+		.block_on(build_shell(interactive, posix, shell_args))
+		.unwrap_or_else(|err| {
+			eprintln!("krsh: cannot create shell: {err}");
+			std::process::exit(1);
+		});
 
-	builtins::shopt::install(&mut shell);
-	rt.block_on(files::config::source_startup_files(&mut shell, interactive));
+	if !posix {
+		rt.block_on(files::config::source_startup_files(&mut shell, interactive));
+	} else if interactive {
+		rt.block_on(posix::source_env_file(&mut shell));
+	}
 	utils::sync(&mut shell);
 
 	let status = match mode {

@@ -208,8 +208,31 @@ impl<SE: ShellExtensions> Builtin<SE> for Source {
 	type Error = brush_core::Error;
 
 	async fn execute(self, context: ExecutionContext<'_, SE>) -> Result<ExecutionResult, Self::Error> {
-		source_file(context.shell, &self.path, &self.args, &context.params).await
+		let path = resolve(context.shell, &self.path)?;
+		source_file(context.shell, &path, &self.args, &context.params).await
 	}
+}
+
+/// Finds the file `. NAME` means. In POSIX mode a name without a slash is looked
+/// up in `PATH` only (it need not be executable), as POSIX requires; otherwise
+/// it is relative to the working directory.
+fn resolve<SE: ShellExtensions>(shell: &Shell<SE>, path: &Path) -> Result<PathBuf, brush_core::Error> {
+	let has_slash = path.to_string_lossy().contains(['/', std::path::MAIN_SEPARATOR]);
+	if has_slash || !crate::posix::enabled(shell) {
+		return Ok(path.to_owned());
+	}
+	let search_path = shell.env_str("PATH").map(|p| p.into_owned()).unwrap_or_default();
+	std::env::split_paths(&search_path)
+		.filter(|dir| !dir.as_os_str().is_empty())
+		.map(|dir| shell.working_dir().join(dir).join(path))
+		.find(|candidate| candidate.is_file())
+		.ok_or_else(|| {
+			brush_core::ErrorKind::FailedSourcingFile(
+				path.to_owned(),
+				std::io::Error::from(std::io::ErrorKind::NotFound),
+			)
+			.into()
+		})
 }
 
 #[cfg(test)]
