@@ -1,0 +1,104 @@
+name: Release and Publish
+
+# Run manually from the Actions tab. The version comes from Cargo.toml; the
+# workflow creates the tag (e.g. `0.1.0`, no `v` prefix), the GitHub release
+# and pushes both AUR packages.
+on:
+  workflow_dispatch:
+
+env:
+  PROGRAM_NAME: kryshell
+  EXECUTABLE_NAME: krsh
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Read version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.extract.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract version and check that the tag is free
+        id: extract
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | jq -r ".packages[] | select(.name==\"$PROGRAM_NAME\") | .version")
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null; then
+            echo "::error::Tag $VERSION already exists. Bump the version in Cargo.toml first."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: prepare
+    uses: ./.github/workflows/build-all-platform.yml
+
+  release:
+    name: Create GitHub release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          pattern: ${{ env.PROGRAM_NAME }}-${{ env.VERSION }}-*
+
+      # Each artifact is a directory named like the asset; zip them with the
+      # executable bit set (artifacts don't keep file permissions).
+      - name: Package release assets
+        run: |
+          mkdir dist
+          for dir in artifacts/*/; do
+            name=$(basename "$dir")
+            chmod +x "$dir"/* 2>/dev/null || true
+            zip -9 -j "dist/$name.zip" "$dir"*
+          done
+          ls -l dist
+
+      - name: Create tag and release
+        run: |
+          gh release create "$VERSION" dist/*.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$PROGRAM_NAME $VERSION" \
+            --generate-notes
+
+  aur:
+    name: Publish ${{ matrix.pkgname }} to the AUR
+    needs: [prepare, release]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pkgname: [kryshell, kryshell-bin]
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set version in PKGBUILD
+        run: |
+          sed -i \
+            -e "s/^pkgver=.*/pkgver=$VERSION/" \
+            -e "s/^pkgrel=.*/pkgrel=1/" \
+            "packaging/aur/${{ matrix.pkgname }}/PKGBUILD"
+
+      - name: Publish
+        uses: KSXGitHub/github-actions-deploy-aur@v4.2.0
+        with:
+          pkgname: ${{ matrix.pkgname }}
+          pkgbuild: packaging/aur/${{ matrix.pkgname }}/PKGBUILD
+          assets: packaging/aur/${{ matrix.pkgname }}/${{ matrix.pkgname }}.install
+          updpkgsums: true
+          commit_username: ${{ vars.AUR_USERNAME }}
+          commit_email: ${{ vars.AUR_EMAIL }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ env.VERSION }}
