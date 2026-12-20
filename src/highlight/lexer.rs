@@ -62,12 +62,17 @@ pub enum CommandKind {
 	Function,
 }
 
+/// An answer that isn't known yet (it's being looked up in the background).
+/// The word keeps the highlighting it had before, so it doesn't flicker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unknown;
+
 /// What the lexer needs to know about the outside world.
 pub trait Lookup {
 	/// What `name` runs, or `None` if it can't be run.
-	fn command(&mut self, name: &str) -> Option<CommandKind>;
+	fn command(&mut self, name: &str) -> Result<Option<CommandKind>, Unknown>;
 	/// Whether `word` names an existing path, or, if `prefix`, the beginning of one.
-	fn is_path(&mut self, word: &str, prefix: bool) -> bool;
+	fn is_path(&mut self, word: &str, prefix: bool) -> Result<bool, Unknown>;
 }
 
 /// The shell's reserved words.
@@ -81,13 +86,16 @@ const REDIRECTIONS: [&str; 12] = ["<<<", "<<-", "<<", "<>", "<&", "<", ">>", ">&
 
 /// Classifies each byte of `line`. `cursor` is a byte offset; the word ending
 /// there is also underlined if it's the beginning of a path (it's being typed).
-pub fn classify(line: &str, cursor: usize, lookup: &mut dyn Lookup) -> Vec<Mark> {
+/// `previous` is the last classification (of the line before the last edit):
+/// a word whose lookup is [`Unknown`] keeps what it had there.
+pub fn classify(line: &str, cursor: usize, lookup: &mut dyn Lookup, previous: &[Mark]) -> Vec<Mark> {
 	let mut lexer = Lexer {
 		s: line,
 		pos: 0,
 		marks: vec![Mark::default(); line.len()],
 		cursor,
 		lookup,
+		previous,
 		in_backtick: false,
 	};
 	while lexer.pos < line.len() {
@@ -176,6 +184,8 @@ struct Lexer<'a, 'l> {
 	marks: Vec<Mark>,
 	cursor: usize,
 	lookup: &'l mut dyn Lookup,
+	/// See [`classify`].
+	previous: &'l [Mark],
 	/// Inside `` `…` ``, where a backtick ends the substitution.
 	in_backtick: bool,
 }
@@ -516,10 +526,25 @@ impl Lexer<'_, '_> {
 						// Contains expansions: can't tell.
 						None => Role::Command,
 						Some(name) => match self.lookup.command(name) {
-							Some(CommandKind::External) => Role::Command,
-							Some(CommandKind::Builtin) => Role::Builtin,
-							Some(CommandKind::Function) => Role::Function,
-							None => Role::Error,
+							Ok(Some(CommandKind::External)) => Role::Command,
+							Ok(Some(CommandKind::Builtin)) => Role::Builtin,
+							Ok(Some(CommandKind::Function)) => Role::Function,
+							Ok(None) => Role::Error,
+							// Keep the color it had (e.g. red while typing an unknown
+							// name), so it doesn't flash before the answer comes.
+							// With nothing to go by, a single character is taken
+							// to be unknown (hardly any programs are named like
+							// that), so the first key of a line is already red.
+							Err(Unknown) => self
+								.previous
+								.get(word.start)
+								.map(|m| m.role)
+								.filter(|r| matches!(r, Role::Command | Role::Builtin | Role::Function | Role::Error))
+								.unwrap_or(if name.chars().count() == 1 {
+									Role::Error
+								} else {
+									Role::Command
+								}),
 						},
 					}
 				}
@@ -546,7 +571,10 @@ impl Lexer<'_, '_> {
 		if valid_path_candidate
 			&& let Some(literal) = word.literal.as_deref()
 			&& !literal.is_empty()
-			&& self.lookup.is_path(literal, word.end == self.cursor)
+			&& self
+				.lookup
+				.is_path(literal, word.end == self.cursor)
+				.unwrap_or_else(|Unknown| self.previous.get(word.start).is_some_and(|m| m.valid_path))
 		{
 			for mark in &mut self.marks[word.start..word.end] {
 				mark.valid_path = true;
@@ -801,17 +829,34 @@ mod tests {
 	struct Fake;
 
 	impl Lookup for Fake {
-		fn command(&mut self, name: &str) -> std::option::Option<CommandKind> {
-			match name {
+		fn command(&mut self, name: &str) -> Result<std::option::Option<CommandKind>, Unknown> {
+			Ok(match name {
 				"ls" | "git" | "cat" | "grep" | "sudo" | "/bin/sh" => Some(CommandKind::External),
 				"echo" | "command" => Some(CommandKind::Builtin),
 				"ll" => Some(CommandKind::Function),
+				_ if name.starts_with("slow") => return Err(Unknown),
 				_ => None,
-			}
+			})
 		}
 
-		fn is_path(&mut self, word: &str, prefix: bool) -> bool {
-			word == "src" || word == "Cargo.toml" || (prefix && "Cargo.toml".starts_with(word))
+		fn is_path(&mut self, word: &str, prefix: bool) -> Result<bool, Unknown> {
+			if word.starts_with("slow") {
+				return Err(Unknown);
+			}
+			Ok(word == "src" || word == "Cargo.toml" || (prefix && "Cargo.toml".starts_with(word)))
+		}
+	}
+
+	/// Knows nothing yet.
+	struct FakeSlow;
+
+	impl Lookup for FakeSlow {
+		fn command(&mut self, _: &str) -> Result<std::option::Option<CommandKind>, Unknown> {
+			Err(Unknown)
+		}
+
+		fn is_path(&mut self, _: &str, _: bool) -> Result<bool, Unknown> {
+			Err(Unknown)
 		}
 	}
 
@@ -821,7 +866,7 @@ mod tests {
 	}
 
 	fn runs_at(line: &str, cursor: usize) -> Vec<(String, Role)> {
-		let marks = classify(line, cursor, &mut Fake);
+		let marks = classify(line, cursor, &mut Fake, &[]);
 		let mut out: Vec<(String, Role)> = Vec::new();
 		let mut prev: std::option::Option<Role> = None;
 		for (i, c) in line.char_indices() {
@@ -1076,14 +1121,32 @@ mod tests {
 
 	#[test]
 	fn valid_paths() {
-		let marks = classify("cat Cargo.toml nope", usize::MAX, &mut Fake);
+		let marks = classify("cat Cargo.toml nope", usize::MAX, &mut Fake, &[]);
 		assert!(marks[4].valid_path && marks[13].valid_path);
 		assert!(!marks[15].valid_path);
 		// A prefix only counts while it's being typed.
-		assert!(!classify("cat Car", usize::MAX, &mut Fake)[4].valid_path);
-		assert!(classify("cat Car", 7, &mut Fake)[4].valid_path);
+		assert!(!classify("cat Car", usize::MAX, &mut Fake, &[])[4].valid_path);
+		assert!(classify("cat Car", 7, &mut Fake, &[])[4].valid_path);
 		// Command names are never underlined.
-		assert!(!classify("src", usize::MAX, &mut Fake)[0].valid_path);
+		assert!(!classify("src", usize::MAX, &mut Fake, &[])[0].valid_path);
+	}
+
+	#[test]
+	fn unknown_keeps_previous_highlighting() {
+		// Typing on after an unknown name: stays red until the answer comes.
+		let before = classify("nope", usize::MAX, &mut Fake, &[]);
+		assert_eq!(before[0].role, Error);
+		assert_eq!(classify("slowx", usize::MAX, &mut Fake, &before)[0].role, Error);
+		let before = classify("git", usize::MAX, &mut Fake, &[]);
+		assert_eq!(classify("slowx", usize::MAX, &mut Fake, &before)[0].role, Command);
+		// Nothing to go by: not red, unless it's a single character.
+		assert_eq!(classify("slowx", usize::MAX, &mut Fake, &[])[0].role, Command);
+		assert_eq!(classify("s", usize::MAX, &mut FakeSlow, &[])[0].role, Error);
+
+		let before = classify("cat Car", 7, &mut Fake, &[]);
+		assert!(classify("cat slowc", 9, &mut Fake, &before)[4].valid_path);
+		let before = classify("cat Xyz", 7, &mut Fake, &[]);
+		assert!(!classify("cat slowc", 9, &mut Fake, &before)[4].valid_path);
 	}
 
 	#[test]

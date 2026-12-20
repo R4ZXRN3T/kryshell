@@ -38,7 +38,7 @@ pub mod theme;
 use crate::completion::menu::PreviewRange;
 use crate::fscache::FsCache;
 use crate::shell::Shell;
-use lexer::{CommandKind, Lookup, Mark};
+use lexer::{CommandKind, Lookup, Mark, Unknown};
 use reedline::StyledText;
 use std::collections::HashMap;
 use std::ops::Range;
@@ -56,6 +56,8 @@ pub struct HighlightState {
 	names: HashMap<String, CommandKind>,
 	/// Answers file system questions without blocking typing.
 	fs: FsCache,
+	/// The last line's classification; words still being looked up keep theirs.
+	previous: Vec<Mark>,
 }
 
 pub type SharedHighlightState = Arc<Mutex<HighlightState>>;
@@ -106,6 +108,9 @@ impl HighlightState {
 			.map(|p| brush_core::sys::fs::split_paths(&*p).collect())
 			.unwrap_or_default();
 		self.fs.invalidate(path);
+		// Arguments are mostly in here; have it ready before the first key.
+		let _ = self.fs.list(&self.cwd);
+		self.previous.clear();
 	}
 
 	/// `word` as a path: `~` and `~/…` expanded, relative to the working directory.
@@ -127,50 +132,70 @@ fn is_separator(c: char) -> bool {
 	c == '/' || (cfg!(windows) && c == '\\')
 }
 
-// File system answers that aren't known yet (see [`crate::fscache`]) count as
-// fine: a command isn't red, an argument isn't underlined, until it's known.
+// File system answers that aren't known yet (see [`crate::fscache`]) are
+// `Unknown`: the word keeps its highlighting until they come.
 impl Lookup for HighlightState {
-	fn command(&mut self, name: &str) -> Option<CommandKind> {
+	fn command(&mut self, name: &str) -> Result<Option<CommandKind>, Unknown> {
 		if name.is_empty() {
-			return None;
+			return Ok(None);
 		}
 		if name.contains(is_separator) {
-			let runnable = self
-				.resolve(name)
-				.is_some_and(|p| self.fs.meta(&p).is_none_or(|m| m.executable));
-			return runnable.then_some(CommandKind::External);
+			let Some(path) = self.resolve(name) else {
+				return Ok(None);
+			};
+			let meta = self.fs.meta(&path).ok_or(Unknown)?;
+			return Ok(meta.executable.then_some(CommandKind::External));
 		}
 		if let Some(&kind) = self.names.get(name) {
-			return Some(kind);
+			return Ok(Some(kind));
 		}
-		self.fs.command(name).unwrap_or(true).then_some(CommandKind::External)
+		let found = self.fs.command(name).ok_or(Unknown)?;
+		Ok(found.then_some(CommandKind::External))
 	}
 
-	fn is_path(&mut self, word: &str, prefix: bool) -> bool {
+	/// Also reads ahead: once the word names a directory (or is the beginning
+	/// of only one), that directory is listed in the background too, so the
+	/// next level is known by the time it's typed.
+	fn is_path(&mut self, word: &str, prefix: bool) -> Result<bool, Unknown> {
 		let Some(path) = self.resolve(word) else {
-			return false;
+			return Ok(false);
 		};
-		if self.fs.meta(&path).is_some_and(|m| m.exists) {
-			return true;
-		}
-		if !prefix || word.ends_with(is_separator) {
-			return false;
-		}
-		let (Some(dir), Some(start)) = (path.parent(), path.file_name()) else {
-			return false;
-		};
-		let start = start.to_string_lossy();
-		let Some(entries) = self.fs.list(dir) else {
-			return false;
-		};
-		let start_lower = start.to_lowercase();
-		entries.iter().any(|entry| {
-			if cfg!(windows) {
-				entry.name.to_lowercase().starts_with(&start_lower)
-			} else {
-				entry.name.starts_with(&*start)
+		// Being typed: the parent's listing answers both "exists" and "is the
+		// beginning of something" with one read, shared by every keystroke.
+		if prefix
+			&& !word.ends_with(is_separator)
+			&& let (Some(dir), Some(start)) = (path.parent(), path.file_name())
+		{
+			let entries = self.fs.list(dir).ok_or(Unknown)?;
+			let start = start.to_string_lossy();
+			let start_lower = start.to_lowercase();
+			let matches = |name: &str| {
+				if cfg!(windows) {
+					name.to_lowercase().starts_with(&start_lower)
+				} else {
+					name.starts_with(&*start)
+				}
+			};
+			let found = entries.iter().any(|e| matches(&e.name));
+			// The directory it names or will name, if that's clear already.
+			let mut dirs = entries.iter().filter(|e| e.is_dir && matches(&e.name));
+			let ahead = match (dirs.next(), dirs.next()) {
+				(Some(only), None) => Some(only),
+				(Some(_), Some(_)) => entries
+					.iter()
+					.find(|e| e.is_dir && e.name.len() == start.len() && matches(&e.name)),
+				_ => None,
+			};
+			if let Some(ahead) = ahead {
+				let _ = self.fs.list(&dir.join(&ahead.name));
 			}
-		})
+			return Ok(found);
+		}
+		let meta = self.fs.meta(&path).ok_or(Unknown)?;
+		if meta.is_dir {
+			let _ = self.fs.list(&path);
+		}
+		Ok(meta.exists)
 	}
 }
 
@@ -194,9 +219,12 @@ impl reedline::Highlighter for KrshHighlighter {
 			out.push((Default::default(), line.to_owned()));
 			return out;
 		};
-		let marks = lexer::classify(line, cursor, &mut *state);
+		let previous = std::mem::take(&mut state.previous);
+		let marks = lexer::classify(line, cursor, &mut *state, &previous);
 		let preview = self.preview.lock().ok().and_then(|r| r.clone());
-		render(line, &marks, &state.theme, preview)
+		let out = render(line, &marks, &state.theme, preview);
+		state.previous = marks;
+		out
 	}
 }
 

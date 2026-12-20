@@ -51,6 +51,10 @@ pub fn suggest(word: &LastWord, cwd: &Path, home: Option<&Path>, fs: &FsCache) -
 	}
 
 	let (name, is_dir) = best?;
+	if is_dir {
+		// Read ahead: it's likely typed into next.
+		let _ = fs.list(&dir.join(name));
+	}
 	let mut rest = escape(&name[prefix.len()..]);
 	if is_dir {
 		rest.push_str(sep);
